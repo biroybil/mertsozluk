@@ -1,11 +1,12 @@
 /**
  * Süzgeç AI Chrome Eklentisi — Merkezi DOM Seçicileri ve Gizlilik Allowlist Filtresi (#6, #11)
- * Hem tarayıcı content_script ortamında hem de Node.js V&V test ortamında çalışır.
+ * Hem gerçek eksisozluk.com DOM yapısında, hem mock-eksi sunucusunda hem de Node.js testlerinde çalışır.
  */
 (function (root) {
   'use strict';
 
   const SELECTORS = Object.freeze({
+    sidebarRoot: '#partial-index, #index-section',
     topicListLinks: 'ul.topic-list li a',
     topicHeader: 'h1#title[data-id], h1#title',
     topicTitleSpan: 'h1#title span[itemprop="name"], h1#title a span, h1#title a',
@@ -13,7 +14,8 @@
     entryContent: '.content',
     entryAuthor: 'a.entry-author',
     entryDate: 'a.entry-date',
-    activeChannelNav: 'nav#sub-navigation a.active'
+    activeChannelNav:
+      'nav#sub-navigation a.active, #topic-channels a[href*="/basliklar/kanal/"], #hidden-channels a[href*="/basliklar/kanal/"]'
   });
 
   const BLOCKED_PREFIXES = Object.freeze([
@@ -52,10 +54,9 @@
 
     return (
       lower === '/' ||
-      lower === '/basliklar/gundem' ||
-      lower.startsWith('/basliklar/kanal/') ||
+      lower.startsWith('/basliklar/') ||
       /^\/entry\/\d+\/?$/.test(lower) ||
-      /^\/[a-z0-9-]+--\d+\/?$/.test(lower)
+      /^\/[^/?#]+--\d+\/?$/.test(lower)
     );
   }
 
@@ -72,14 +73,21 @@
       return null;
     }
 
-    const match = pathname.match(/^\/([a-z0-9-]+)--(\d+)\/?$/i);
+    const lower = pathname.toLowerCase();
+    for (const prefix of BLOCKED_PREFIXES) {
+      if (lower === prefix || lower.startsWith(prefix)) {
+        return null;
+      }
+    }
+
+    const match = pathname.match(/^\/([^/?#]+)--(\d+)\/?$/i);
     if (!match) return null;
 
     const eksiTopicId = Number(match[2]);
     if (!Number.isInteger(eksiTopicId) || eksiTopicId <= 0) return null;
 
     return {
-      slug: match[1].toLowerCase(),
+      slug: decodeURIComponent(match[1]).toLowerCase(),
       eksiTopicId
     };
   }

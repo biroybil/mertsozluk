@@ -5,6 +5,18 @@ const { parseChannelHtml, parseTopicHtml } = require('./htmlParser');
 const { isAllowedEksiUrl, parseTopicUrl } = require('../shared/selectors');
 const { slugifyTr } = require('../../mock-eksi/data');
 
+// Eşzamanlı aynı başlık isteklerinin çifte AI çağrısı üretmesini önleyen uçuş kilidi
+const inFlightTopicPromises = new Map();
+
+function isLocalLoopbackUrl(urlStr) {
+  try {
+    const parsed = new URL(urlStr);
+    return parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1';
+  } catch {
+    return false;
+  }
+}
+
 function formatTopicRow(row) {
   const infoRatio = Number(row.info_ratio || 0);
   const humorRatio = Number(row.humor_ratio || 0);
@@ -230,8 +242,20 @@ async function syncChannel(channelSlug, { baseUrl = config.eksiBaseUrl, classifi
   }
 
   const cleanBase = String(baseUrl).replace(/\/+$/, '');
+
+  // SIFIR IP ENGELİ & SONSUZ TARAMA KİLİDİ: Gerçek eksisozluk.com adresine arka planda toplu tarama ASLA yapılmaz!
+  if (!isLocalLoopbackUrl(cleanBase)) {
+    const err = new Error(
+      'Güvenlik kilidi: Gerçek Ekşi Sözlük modunda arka planda toplu kanal taraması kapalıdır (Sıfır IP Engeli ilkesi). Başlıklar yalnızca tarayıcı eklentisiyle siz gezinirken pasif olarak beslenir.'
+    );
+    err.statusCode = 403;
+    throw err;
+  }
+
   const channelPath = slug === 'gundem' ? '/basliklar/gundem' : `/basliklar/kanal/${encodeURIComponent(slug)}`;
-  const channelRes = await fetch(`${cleanBase}${channelPath}`);
+  const channelRes = await fetch(`${cleanBase}${channelPath}`, {
+    signal: AbortSignal.timeout(8000)
+  });
   if (!channelRes.ok) {
     const err = new Error(`Kanal sayfası alınamadı (${channelRes.status}): ${cleanBase}${channelPath}`);
     err.statusCode = 502;
@@ -240,22 +264,26 @@ async function syncChannel(channelSlug, { baseUrl = config.eksiBaseUrl, classifi
 
   const channelHtml = await channelRes.text();
   const discoveredTopics = parseChannelHtml(channelHtml, cleanBase);
+  const boundedTopics = discoveredTopics.slice(0, config.safety.maxTopicsPerSync);
 
   let totalNewEntries = 0;
   let totalCachedEntries = 0;
   const syncedTopics = [];
   const beforeStats = classifier.getStats();
 
-  for (const item of discoveredTopics) {
+  for (const item of boundedTopics) {
     const topicUrl = `${cleanBase}/${encodeURIComponent(item.slug)}--${item.eksiTopicId}`;
-    const topicRes = await fetch(topicUrl);
+    const topicRes = await fetch(topicUrl, {
+      signal: AbortSignal.timeout(8000)
+    });
     if (!topicRes.ok) continue;
 
     const topicHtml = await topicRes.text();
     const parsed = parseTopicHtml(topicHtml, topicUrl, cleanBase);
+    const boundedEntries = parsed.entries.slice(0, config.safety.maxEntriesPerTopicSync);
     const result = await upsertTopicAndClassifyEntries({
       topic: parsed.topic,
-      entries: parsed.entries,
+      entries: boundedEntries,
       channel: slug,
       classifier
     });
@@ -280,7 +308,7 @@ async function syncChannel(channelSlug, { baseUrl = config.eksiBaseUrl, classifi
 }
 
 /**
- * POST /api/ingest — Pasif Chrome eklentisinden okunan DOM verisini doğrular ve kaydeder.
+ * POST /api/ingest — Pasif Chrome eklentisinden okunan DOM verisini doğrular, sınırlar ve kaydeder.
  */
 async function ingestFromExtension(payload, { classifier = classifierService } = {}) {
   if (!payload || typeof payload !== 'object') {
@@ -301,12 +329,19 @@ async function ingestFromExtension(payload, { classifier = classifierService } =
   const eksiTopicId = Number(rawTopic.eksiTopicId || parsedUrl?.eksiTopicId || 0);
   const title = String(rawTopic.title || '').trim();
   const slug = String(rawTopic.slug || parsedUrl?.slug || (title ? slugifyTr(title) : '')).trim();
-  const entries = Array.isArray(payload.entries) ? payload.entries : [];
+  const rawEntries = Array.isArray(payload.entries) ? payload.entries : [];
+  const entries = rawEntries.slice(0, config.safety.maxIngestEntries);
 
   if (!eksiTopicId || !title || entries.length === 0) {
     const err = new Error('Ingest için geçerli eksiTopicId, title ve en az 1 entry zorunludur.');
     err.statusCode = 400;
     throw err;
+  }
+
+  // Aynı başlık şu anda işleniyorsa ikinci paralel çağrıyı bekle / tekrarlama
+  const lockKey = `ingest:${eksiTopicId}`;
+  if (inFlightTopicPromises.has(lockKey)) {
+    return inFlightTopicPromises.get(lockKey);
   }
 
   let originBase = config.eksiBaseUrl;
@@ -317,7 +352,7 @@ async function ingestFromExtension(payload, { classifier = classifierService } =
   }
 
   const channel = String(payload.channel || 'gundem').toLowerCase().trim() || 'gundem';
-  const result = await upsertTopicAndClassifyEntries({
+  const workPromise = upsertTopicAndClassifyEntries({
     topic: {
       eksiTopicId,
       slug,
@@ -327,12 +362,14 @@ async function ingestFromExtension(payload, { classifier = classifierService } =
     entries,
     channel,
     classifier
-  });
+  })
+    .then((result) => ({ ok: true, ...result }))
+    .finally(() => {
+      inFlightTopicPromises.delete(lockKey);
+    });
 
-  return {
-    ok: true,
-    ...result
-  };
+  inFlightTopicPromises.set(lockKey, workPromise);
+  return workPromise;
 }
 
 /**
@@ -659,7 +696,7 @@ async function lookupTopics({ topicIds = [], urls = [] } = {}) {
     }
   }
 
-  const ids = Array.from(idSet);
+  const ids = Array.from(idSet).slice(0, config.safety.maxLookupTopicIds);
   if (ids.length === 0) {
     return { results: {} };
   }
@@ -689,7 +726,7 @@ async function lookupTopics({ topicIds = [], urls = [] } = {}) {
 }
 
 /**
- * POST /api/topics/:id/reclassify — Seçili başlığın önbellekteki entry'lerini aktif karar motoruyla (örn. Gemini veya Mock) yeniden sınıflandırır.
+ * POST /api/topics/:id/reclassify — Seçili başlığın önbellekteki entry'lerini aktif karar motoruyla yeniden sınıflandırır.
  */
 async function reclassifyTopic(topicIdentifier, { classifier = classifierService } = {}) {
   const pool = getPool();
@@ -700,73 +737,87 @@ async function reclassifyTopic(topicIdentifier, { classifier = classifierService
     throw err;
   }
 
-  const [topicRows] = await pool.query(
-    `SELECT * FROM topics WHERE id = ? OR eksi_topic_id = ? ORDER BY (eksi_topic_id = ?) DESC LIMIT 1`,
-    [numericId, numericId, numericId]
-  );
-
-  const topicRow = topicRows[0];
-  if (!topicRow) {
-    const err = new Error('Başlık bulunamadı.');
-    err.statusCode = 404;
-    throw err;
+  const lockKey = `reclassify:${numericId}`;
+  if (inFlightTopicPromises.has(lockKey)) {
+    return inFlightTopicPromises.get(lockKey);
   }
 
-  const [entryRows] = await pool.query(
-    `SELECT entry_id, content FROM entries WHERE topic_id = ? ORDER BY entry_id ASC`,
-    [topicRow.id]
-  );
+  const task = (async () => {
+    const [topicRows] = await pool.query(
+      `SELECT * FROM topics WHERE id = ? OR eksi_topic_id = ? ORDER BY (eksi_topic_id = ?) DESC LIMIT 1`,
+      [numericId, numericId, numericId]
+    );
 
-  if (entryRows.length === 0) {
+    const topicRow = topicRows[0];
+    if (!topicRow) {
+      const err = new Error('Başlık bulunamadı.');
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const [entryRows] = await pool.query(
+      `SELECT entry_id, content FROM entries WHERE topic_id = ? ORDER BY entry_id ASC LIMIT ?`,
+      [topicRow.id, config.safety.maxEntriesPerClassifyCall]
+    );
+
+    if (entryRows.length === 0) {
+      return {
+        ok: true,
+        reclassifiedCount: 0,
+        provider: classifier.getStatus().activeProvider,
+        topic: formatTopicRow(topicRow)
+      };
+    }
+
+    const entriesPayload = entryRows.map((r) => ({
+      entryId: Number(r.entry_id),
+      content: r.content
+    }));
+
+    const decisionsMap = await classifier.classifyEntries(topicRow.title, entriesPayload, {
+      strictExternal: true
+    });
+
+    for (const row of entriesPayload) {
+      const dec = decisionsMap.get(row.entryId);
+      if (!dec) continue;
+      await pool.query(
+        `UPDATE entries
+         SET category = ?,
+             score = ?,
+             prob_bilgi = ?,
+             prob_mizah = ?,
+             prob_ironi = ?,
+             prob_yakinma = ?,
+             classifier_provider = ?
+         WHERE topic_id = ? AND entry_id = ?`,
+        [
+          dec.category,
+          dec.score,
+          dec.probabilities.bilgi,
+          dec.probabilities.mizah,
+          dec.probabilities.ironi,
+          dec.probabilities.yakinma,
+          dec.provider,
+          topicRow.id,
+          row.entryId
+        ]
+      );
+    }
+
+    const updatedTopic = await recalculateTopicRatios(pool, topicRow.id);
     return {
       ok: true,
-      reclassifiedCount: 0,
+      reclassifiedCount: entriesPayload.length,
       provider: classifier.getStatus().activeProvider,
-      topic: formatTopicRow(topicRow)
+      topic: updatedTopic
     };
-  }
+  })().finally(() => {
+    inFlightTopicPromises.delete(lockKey);
+  });
 
-  const entriesPayload = entryRows.map((r) => ({
-    entryId: Number(r.entry_id),
-    content: r.content
-  }));
-
-  const decisionsMap = await classifier.classifyEntries(topicRow.title, entriesPayload);
-
-  for (const row of entriesPayload) {
-    const dec = decisionsMap.get(row.entryId);
-    if (!dec) continue;
-    await pool.query(
-      `UPDATE entries
-       SET category = ?,
-           score = ?,
-           prob_bilgi = ?,
-           prob_mizah = ?,
-           prob_ironi = ?,
-           prob_yakinma = ?,
-           classifier_provider = ?
-       WHERE topic_id = ? AND entry_id = ?`,
-      [
-        dec.category,
-        dec.score,
-        dec.probabilities.bilgi,
-        dec.probabilities.mizah,
-        dec.probabilities.ironi,
-        dec.probabilities.yakinma,
-        dec.provider,
-        topicRow.id,
-        row.entryId
-      ]
-    );
-  }
-
-  const updatedTopic = await recalculateTopicRatios(pool, topicRow.id);
-  return {
-    ok: true,
-    reclassifiedCount: entriesPayload.length,
-    provider: classifier.getStatus().activeProvider,
-    topic: updatedTopic
-  };
+  inFlightTopicPromises.set(lockKey, task);
+  return task;
 }
 
 module.exports = {

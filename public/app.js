@@ -34,6 +34,8 @@
   let eksiPopup = null;
   let popupOpenedAt = 0;
   let dropdownTimer = null;
+  let dropdownAbortCtrl = null;
+  let lastDropdownQuery = '';
 
   // DOM Referansları
   const el = {
@@ -330,11 +332,30 @@
   async function runDropdownSearch(rawQuery) {
     const q = String(rawQuery || '').trim();
     if (!q) {
+      lastDropdownQuery = '';
       hideDropdown();
       return;
     }
 
-    const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&mode=dropdown`);
+    if (q === lastDropdownQuery && !el.searchDropdown.classList.contains('hidden')) {
+      return;
+    }
+    lastDropdownQuery = q;
+
+    if (dropdownAbortCtrl) {
+      dropdownAbortCtrl.abort();
+    }
+    dropdownAbortCtrl = new AbortController();
+
+    let res;
+    try {
+      res = await fetch(`/api/search?q=${encodeURIComponent(q)}&mode=dropdown`, {
+        signal: dropdownAbortCtrl.signal
+      });
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      throw err;
+    }
     if (!res.ok) return;
     const data = await res.json();
 
@@ -623,7 +644,15 @@
     const prevText = el.syncChannelBtn.textContent;
     el.syncChannelBtn.textContent = 'Yenileniyor...';
     try {
-      await fetch(`/api/sync/${encodeURIComponent(state.activeChannel)}`, { method: 'POST' });
+      // Gerçek Ekşi modunda toplu tarama kapalıdır; yalnızca MySQL üzerindeki pasif beslenmiş listeyi tazeler
+      const isMockSource =
+        !state.eksiBaseUrl ||
+        state.eksiBaseUrl.includes('localhost:4000') ||
+        state.eksiBaseUrl.includes('127.0.0.1:4000');
+
+      if (isMockSource) {
+        await fetch(`/api/sync/${encodeURIComponent(state.activeChannel)}`, { method: 'POST' });
+      }
       await loadChannelTopics(state.activeChannel);
     } finally {
       el.syncChannelBtn.disabled = false;

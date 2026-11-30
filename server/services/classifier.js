@@ -49,13 +49,11 @@ function normalizeDecision(raw, providerName = 'mock') {
     sum = 1.0;
   }
 
-  // Olasılıkları 4 ondalık basamağa yuvarla ve toplamın tam 1.0000 olmasını garanti et
   const normalized = {};
   for (const cat of VALID_CATEGORIES) {
     normalized[cat] = Number((weights[cat] / sum).toFixed(4));
   }
 
-  // En yüksek olasılıklı kategoriyi bul ve yuvarlama farkını ona ekle
   let dominantCat = VALID_CATEGORIES[0];
   for (const cat of VALID_CATEGORIES) {
     if (normalized[cat] > normalized[dominantCat]) {
@@ -82,7 +80,6 @@ function normalizeDecision(raw, providerName = 'mock') {
 
 /**
  * Deterministik Yerel Sınıflandırıcı (Mock Adapter)
- * API anahtarı olmadığında veya Mock modunda [Başlık] + [Yorum] bağlamını analiz eder.
  */
 class MockClassifierAdapter {
   constructor() {
@@ -223,16 +220,16 @@ class MockClassifierAdapter {
 
 /**
  * Google AI Studio Gemini Jev-System-1 Adapter
- * - Ücretsiz katman (Free Tier) dostu: Flash-Lite modelleri + 15'li toplu istek (1 başlık = 1 RPM)
- * - Sıfır/minimum düşünme gecikmesi: Gemini 3.x thinkingLevel="MINIMAL", Gemini 2.5 thinkingBudget=0
- * - Kesin tip güvenliği: temperature=0.0 + responseMimeType="application/json" + responseSchema
+ * - Zaman aşımı korumalı (15 sn AbortSignal.timeout)
+ * - 429 / Yetki hatalarında SIFIR yeniden deneme döngüsü (Zero Retry Loop)
  */
 class GeminiClassifierAdapter {
-  constructor({ apiKey, model, fallbackAdapter }) {
+  constructor({ apiKey, model, fallbackAdapter, timeoutMs = config.safety.aiTimeoutMs }) {
     this.name = 'gemini';
     this.apiKey = apiKey;
     this.model = model || 'gemini-3.5-flash-lite';
     this.fallbackAdapter = fallbackAdapter;
+    this.timeoutMs = timeoutMs;
   }
 
   buildSchema() {
@@ -309,6 +306,7 @@ class GeminiClassifierAdapter {
     const res = await fetch(endpoint, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(this.timeoutMs),
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: systemInstruction }] },
         contents: [
@@ -335,19 +333,22 @@ class GeminiClassifierAdapter {
     return JSON.parse(rawJsonText);
   }
 
-  async classifyChunk(topicTitle, chunk, { strict = false } = {}) {
+  async classifyChunk(topicTitle, chunk, { strict = false, onExternalHttpCall } = {}) {
     const modelsToTry = this.getCandidateModels();
     let parsed = null;
     let lastError = null;
 
     for (const candidateModel of modelsToTry) {
       try {
+        if (typeof onExternalHttpCall === 'function') {
+          onExternalHttpCall();
+        }
         parsed = await this.requestModelGenerate(candidateModel, topicTitle, chunk);
         this.model = candidateModel;
         break;
       } catch (err) {
         lastError = err;
-        // Yalnızca seçilen model o projede tanımlı değilse (404) bir sonraki ücretsiz Flash-Lite modelini dene
+        // Yalnızca seçilen model o projede yoksa (404) bir sonraki modeli dene; 429/401/403/500'de ASLA döngüye girme!
         if (err.httpStatus === 404 && !strict) {
           continue;
         }
@@ -379,11 +380,11 @@ class GeminiClassifierAdapter {
     return resultMap;
   }
 
-  async classifyBatch(topicTitle, entries) {
+  async classifyBatch(topicTitle, entries, hooks = {}) {
     const combined = new Map();
     for (let i = 0; i < entries.length; i += BATCH_CHUNK_SIZE) {
       const chunk = entries.slice(i, i + BATCH_CHUNK_SIZE);
-      const chunkResult = await this.classifyChunk(topicTitle, chunk);
+      const chunkResult = await this.classifyChunk(topicTitle, chunk, hooks);
       for (const [k, v] of chunkResult.entries()) {
         combined.set(k, v);
       }
@@ -396,23 +397,28 @@ class GeminiClassifierAdapter {
  * Jev System-1 TypeSafe API Adapter (Choice + Score)
  */
 class JevClassifierAdapter {
-  constructor({ apiKey, apiUrl, fallbackAdapter }) {
+  constructor({ apiKey, apiUrl, fallbackAdapter, timeoutMs = config.safety.aiTimeoutMs }) {
     this.name = 'jev';
     this.apiKey = apiKey;
     this.apiUrl = apiUrl;
     this.fallbackAdapter = fallbackAdapter;
+    this.timeoutMs = timeoutMs;
   }
 
-  async classifyBatch(topicTitle, entries) {
+  async classifyBatch(topicTitle, entries, { onExternalHttpCall } = {}) {
     const combined = new Map();
     for (let i = 0; i < entries.length; i += BATCH_CHUNK_SIZE) {
       const chunk = entries.slice(i, i + BATCH_CHUNK_SIZE);
+      if (typeof onExternalHttpCall === 'function') {
+        onExternalHttpCall();
+      }
       const res = await fetch(this.apiUrl, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${this.apiKey}`
         },
+        signal: AbortSignal.timeout(this.timeoutMs),
         body: JSON.stringify({
           mode: 'system-1',
           schema: {
@@ -429,7 +435,9 @@ class JevClassifierAdapter {
 
       if (!res.ok) {
         const errText = await res.text().catch(() => '');
-        throw new Error(`Jev API hatası (${res.status}): ${errText.slice(0, 200)}`);
+        const err = new Error(`Jev API hatası (${res.status}): ${errText.slice(0, 200)}`);
+        err.httpStatus = res.status;
+        throw err;
       }
 
       const data = await res.json();
@@ -462,11 +470,18 @@ class JevClassifierAdapter {
 }
 
 /**
- * Strategy Yöneticisi ve Telemetri Sayacı
+ * Strategy Yöneticisi + Dakikalık Kota Devre Kesicisi (Circuit Breaker)
  */
 class ClassifierService {
-  constructor(customConfig = config.classifier) {
+  constructor(customConfig = config.classifier, safetyConfig = config.safety) {
     this.mockAdapter = new MockClassifierAdapter();
+    this.safety = {
+      maxAiCallsPerMinute: safetyConfig?.maxAiCallsPerMinute || 10,
+      maxEntriesPerClassifyCall: safetyConfig?.maxEntriesPerClassifyCall || 30,
+      cooldownOn429Ms: safetyConfig?.cooldownOn429Ms || 60000
+    };
+    this.recentExternalCallTs = [];
+    this.cooldownUntil = 0;
     this.configure(customConfig);
     this.resetStats();
   }
@@ -476,6 +491,7 @@ class ClassifierService {
     this.requestedProvider = requested;
     this.configuredModel = classifierConfig.geminiModel || 'gemini-3.5-flash-lite';
     this.hasGeminiKey = Boolean(classifierConfig.geminiApiKey && classifierConfig.geminiApiKey.trim());
+    this.cooldownUntil = 0;
 
     if (requested === 'gemini' && this.hasGeminiKey) {
       this.adapter = new GeminiClassifierAdapter({
@@ -500,12 +516,51 @@ class ClassifierService {
   resetStats() {
     this.stats = {
       batchCalls: 0,
-      entriesClassified: 0
+      entriesClassified: 0,
+      externalHttpCalls: 0,
+      circuitBreakerTrips: 0
     };
+    this.recentExternalCallTs = [];
+    this.cooldownUntil = 0;
+  }
+
+  pruneSlidingWindow(now = Date.now()) {
+    this.recentExternalCallTs = this.recentExternalCallTs.filter((ts) => now - ts < 60000);
+  }
+
+  checkAndConsumeExternalQuota() {
+    const now = Date.now();
+    if (now < this.cooldownUntil) {
+      const waitSec = Math.ceil((this.cooldownUntil - now) / 1000);
+      const err = new Error(`Kota koruma soğuması aktif (${waitSec} sn kaldı).`);
+      err.code = 'AI_CIRCUIT_OPEN';
+      err.statusCode = 429;
+      throw err;
+    }
+
+    this.pruneSlidingWindow(now);
+    if (this.recentExternalCallTs.length >= this.safety.maxAiCallsPerMinute) {
+      this.stats.circuitBreakerTrips += 1;
+      const err = new Error(
+        `Dakikalık maksimum AI istek sınırına (${this.safety.maxAiCallsPerMinute}/dk) ulaşıldı; sonsuz döngü/kota aşımı engellendi.`
+      );
+      err.code = 'AI_RATE_CAP_REACHED';
+      err.statusCode = 429;
+      throw err;
+    }
+
+    this.recentExternalCallTs.push(now);
+    this.stats.externalHttpCalls += 1;
   }
 
   getStats() {
-    return { ...this.stats };
+    this.pruneSlidingWindow();
+    return {
+      ...this.stats,
+      callsInLastMinute: this.recentExternalCallTs.length,
+      maxAiCallsPerMinute: this.safety.maxAiCallsPerMinute,
+      cooldownRemainingMs: Math.max(0, this.cooldownUntil - Date.now())
+    };
   }
 
   getStatus() {
@@ -520,17 +575,44 @@ class ClassifierService {
           ? buildSystem1ThinkingConfig(this.adapter.model) || null
           : null,
       batchChunkSize: BATCH_CHUNK_SIZE,
+      maxEntriesPerCall: this.safety.maxEntriesPerClassifyCall,
       stats: this.getStats()
     };
   }
 
-  async classifyEntries(topicTitle, entries) {
+  async classifyEntries(topicTitle, entries, { strictExternal = false } = {}) {
     if (!Array.isArray(entries) || entries.length === 0) {
       return new Map();
     }
+
+    // Tek çağrıda işlenebilecek maksimum entry tavanı (ör. 30 entry)
+    const boundedEntries = entries.slice(0, this.safety.maxEntriesPerClassifyCall);
     this.stats.batchCalls += 1;
-    this.stats.entriesClassified += entries.length;
-    return this.adapter.classifyBatch(topicTitle, entries);
+    this.stats.entriesClassified += boundedEntries.length;
+
+    if (this.adapter.name === 'mock') {
+      return this.mockAdapter.classifyBatch(topicTitle, boundedEntries);
+    }
+
+    try {
+      return await this.adapter.classifyBatch(topicTitle, boundedEntries, {
+        onExternalHttpCall: () => this.checkAndConsumeExternalQuota()
+      });
+    } catch (err) {
+      // 429 / 401 / 403 durumunda 60 sn devre kesici soğuması başlat — ASLA sonsuz döngüye girme!
+      if (err.httpStatus === 429 || err.httpStatus === 401 || err.httpStatus === 403) {
+        this.cooldownUntil = Date.now() + this.safety.cooldownOn429Ms;
+        this.stats.circuitBreakerTrips += 1;
+      }
+
+      if (strictExternal) {
+        throw err;
+      }
+
+      // Pasif eklenti beslemesinde hata olursa akışı kırmadan yerel motorla güvenli tamamla
+      console.warn(`[suzgec-guard] Dış AI çağrısı koruma kalkanına takıldı, yerel yedek kullanıldı: ${err.message}`);
+      return this.mockAdapter.classifyBatch(topicTitle, boundedEntries);
+    }
   }
 
   async testGeminiConnection({ apiKey, model } = {}) {
@@ -555,7 +637,10 @@ class ClassifierService {
     };
 
     const startedAt = Date.now();
-    const map = await probeAdapter.classifyChunk(sampleTitle, [sampleEntry], { strict: false });
+    const map = await probeAdapter.classifyChunk(sampleTitle, [sampleEntry], {
+      strict: false,
+      onExternalHttpCall: () => this.checkAndConsumeExternalQuota()
+    });
     const latencyMs = Date.now() - startedAt;
     const sampleDecision = map.get(1);
 

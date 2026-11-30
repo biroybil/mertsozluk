@@ -14,7 +14,6 @@ const EKSI_SELECTORS = Object.freeze({
   entryDate: 'a.entry-date'
 });
 
-// Kişisel/özel sayfaları kesin olarak dışlayan gizlilik kara listesi
 const BLOCKED_PATH_PREFIXES = Object.freeze([
   '/mesaj',
   '/ayarlar',
@@ -30,10 +29,6 @@ const BLOCKED_PATH_PREFIXES = Object.freeze([
   '/iletisim'
 ]);
 
-/**
- * Bir pathname veya tam URL'nin okunmasına izin verilip verilmediğini denetler (#6 Gizlilik Filtresi)
- * Yalnızca genel kanal listeleri, başlık sayfaları (/:slug--:id) ve tekil entry (/entry/:id) sayfaları izinlidir.
- */
 function isAllowedEksiUrl(urlOrPath) {
   if (!urlOrPath || typeof urlOrPath !== 'string') return false;
   let pathname = urlOrPath;
@@ -56,10 +51,9 @@ function isAllowedEksiUrl(urlOrPath) {
 
   if (
     lower === '/' ||
-    lower === '/basliklar/gundem' ||
-    lower.startsWith('/basliklar/kanal/') ||
+    lower.startsWith('/basliklar/') ||
     /^\/entry\/\d+\/?$/.test(lower) ||
-    /^\/[a-z0-9-]+--\d+\/?$/.test(lower)
+    /^\/[^/?#]+--\d+\/?$/.test(lower)
   ) {
     return true;
   }
@@ -67,10 +61,6 @@ function isAllowedEksiUrl(urlOrPath) {
   return false;
 }
 
-/**
- * Alan adından bağımsız sayısal başlık kimliği çıkarımı (#11: localhost:4000 ve eksisozluk.com uyumu)
- * Örn: "https://eksisozluk.com/mikroservis-mimari--78001?a=popular" -> { slug: "mikroservis-mimari", eksiTopicId: 78001 }
- */
 function parseTopicUrl(urlOrPath) {
   if (!urlOrPath || typeof urlOrPath !== 'string') return null;
   let pathname = urlOrPath;
@@ -84,14 +74,21 @@ function parseTopicUrl(urlOrPath) {
     return null;
   }
 
-  const match = pathname.match(/^\/([a-z0-9-]+)--(\d+)\/?$/i);
+  const lower = pathname.toLowerCase();
+  for (const blocked of BLOCKED_PATH_PREFIXES) {
+    if (lower === blocked || lower.startsWith(blocked)) {
+      return null;
+    }
+  }
+
+  const match = pathname.match(/^\/([^/?#]+)--(\d+)\/?$/i);
   if (!match) return null;
 
   const eksiTopicId = Number(match[2]);
   if (!Number.isInteger(eksiTopicId) || eksiTopicId <= 0) return null;
 
   return {
-    slug: match[1].toLowerCase(),
+    slug: decodeURIComponent(match[1]).toLowerCase(),
     eksiTopicId
   };
 }

@@ -4,7 +4,8 @@ const { JSDOM } = require('jsdom');
 
 const { getPool, closePool } = require('../server/db/pool');
 const { startServer } = require('../server/index');
-const { buildSystem1ThinkingConfig } = require('../server/services/classifier');
+const { buildSystem1ThinkingConfig, ClassifierService } = require('../server/services/classifier');
+const { syncChannel } = require('../server/services/topicService');
 const { startMockEksiServer } = require('../mock-eksi/server');
 const extSelectors = require('../extension/selectors');
 const extContent = require('../extension/content');
@@ -186,5 +187,72 @@ describe('FAZ 5 — Kullanıcı Kabul Testi (E2E UAT): Tam Yaşam Döngüsü Do�
     ).json();
     assert.equal(reclassRes.ok, true);
     assert.equal(reclassRes.reclassifiedCount, 3);
+  });
+
+  it('UAT-4: Sonsuz döngü, rozet öz-tetikleme, gerçek Ekşi toplu tarama ve dakikalık AI kota devre kesici kalkanları doğrulamalı', async () => {
+    // 1) Aynı sayfa üzerinde eklenti 2. kez çalıştırıldığında SIFIR tekrarlı köprü mesajı atmalı
+    let callCount = 0;
+    const prevChrome = global.chrome;
+    global.chrome = {
+      ...prevChrome,
+      runtime: {
+        lastError: null,
+        sendMessage(msg, cb) {
+          callCount += 1;
+          prevChrome.runtime.sendMessage(msg, cb);
+        }
+      }
+    };
+
+    const html = `
+      <!DOCTYPE html><html lang="tr"><body>
+        <aside id="index-section"><ul class="topic-list"><li><a href="/test-baslik--91055">test başlık</a></li></ul></aside>
+        <main><h1 id="title" data-id="91055" data-title="rust ödünç alma denetleyicisi ve bellek güvenliği"><span>rust</span></h1>
+          <ul id="entry-item-list"><li data-id="980001"><div class="content">içerik</div></li></ul>
+        </main>
+      </body></html>`;
+    const loopDom = new JSDOM(html, { url: 'https://eksisozluk.com/test-baslik--91055' });
+    loopDom.window.SuzgecSelectors = extSelectors;
+
+    await extContent.runPassiveCycle(loopDom.window.document, 'https://eksisozluk.com/test-baslik--91055');
+    const firstPassCalls = callCount;
+    assert.equal(firstPassCalls, 2, 'İlk geçişte tam 1 ingest + 1 lookup yapılmalı');
+
+    await extContent.runPassiveCycle(loopDom.window.document, 'https://eksisozluk.com/test-baslik--91055');
+    assert.equal(callCount, firstPassCalls, 'Aynı DOM üzerinde 2. geçişte SIFIR istek atılmalı');
+
+    // 2) Rozet içine TextNode yazılması öz-tetikleme sayılmalı (sonsuz MutationObserver döngüsü önlenmeli)
+    const badgeEl = loopDom.window.document.querySelector('.suzgec-ratio-badge');
+    assert.ok(badgeEl);
+    const fakeTextNode = loopDom.window.document.createTextNode('%70 Bilgi');
+    badgeEl.appendChild(fakeTextNode);
+    assert.equal(
+      extContent.hasTopicLinkAdded([
+        { target: badgeEl, addedNodes: [fakeTextNode], removedNodes: [] }
+      ]),
+      false,
+      'Rozet metin güncellemeleri MutationObserver araması tetiklememeli'
+    );
+
+    loopDom.window.close();
+    global.chrome = prevChrome;
+
+    // 3) Gerçek eksisozluk.com adresine arka plan toplu kanal taraması kesin olarak reddedilmeli (403)
+    await assert.rejects(
+      () => syncChannel('gundem', { baseUrl: 'https://eksisozluk.com' }),
+      (err) => err.statusCode === 403
+    );
+
+    // 4) Dakikalık AI istek tavanı (ör. dakikada maks 2 istek) 3. çağrıda devre kesiciyi açmalı
+    const guardedSvc = new ClassifierService(
+      { requestedProvider: 'gemini', geminiApiKey: 'dummy', geminiModel: 'gemini-3.5-flash-lite' },
+      { maxAiCallsPerMinute: 2, maxEntriesPerClassifyCall: 10, cooldownOn429Ms: 5000 }
+    );
+    guardedSvc.checkAndConsumeExternalQuota();
+    guardedSvc.checkAndConsumeExternalQuota();
+    assert.throws(
+      () => guardedSvc.checkAndConsumeExternalQuota(),
+      (err) => err.code === 'AI_RATE_CAP_REACHED' && err.statusCode === 429
+    );
   });
 });
