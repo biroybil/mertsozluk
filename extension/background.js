@@ -90,6 +90,15 @@ async function handleRuntimeMessage(message) {
     return { ok: true, enabled: nextEnabled };
   }
 
+  if (type === 'SUZGEC_SWITCH_PRESET') {
+    const preset = message.preset === 'real' ? 'real' : 'mock';
+    const result = await callSuzgecApi(settings.apiBaseUrl, '/api/runtime-config', {
+      method: 'POST',
+      body: { preset }
+    });
+    return { ok: true, data: result };
+  }
+
   if (!settings.enabled) {
     return { ok: false, skipped: true, reason: 'Eklenti kullanıcı tarafından devre dışı bırakıldı.' };
   }

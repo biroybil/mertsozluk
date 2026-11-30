@@ -7,7 +7,7 @@
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      width: 290px;
+      width: 300px;
       padding: 15px;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background: #f8fafc;
@@ -70,6 +70,27 @@
     }
     .status-dot.online { background: #16a34a; }
     .status-dot.offline { background: #dc2626; }
+    .mode-group {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    .mode-pill {
+      border: 1px solid #cbd5e1;
+      background: #f1f5f9;
+      color: #334155;
+      border-radius: 7px;
+      padding: 6px 8px;
+      font-size: 11.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .mode-pill.active {
+      background: #15803d;
+      border-color: #15803d;
+      color: #ffffff;
+    }
     .btn {
       width: 100%;
       border: none;
@@ -100,6 +121,15 @@
     <div class="sub">
       Ekşi Sözlük'e sıfır arka plan isteği atar; yalnızca açık sayfadaki DOM'u okur.
     </div>
+  </div>
+
+  <div class="card">
+    <div class="label">Hızlı Çalışma Modu</div>
+    <div class="mode-group">
+      <button id="popup-mode-mock" type="button" class="mode-pill">Mock Modu</button>
+      <button id="popup-mode-real" type="button" class="mode-pill">Gerçek Mod</button>
+    </div>
+    <div id="mode-hint" class="sub">Mod bilgisi alınıyor...</div>
   </div>
 
   <div class="card">

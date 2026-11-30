@@ -4,6 +4,7 @@ const { JSDOM } = require('jsdom');
 
 const { getPool, closePool } = require('../server/db/pool');
 const { startServer } = require('../server/index');
+const { buildSystem1ThinkingConfig } = require('../server/services/classifier');
 const { startMockEksiServer } = require('../mock-eksi/server');
 const extSelectors = require('../extension/selectors');
 const extContent = require('../extension/content');
@@ -133,5 +134,57 @@ describe('FAZ 5 — Kullanıcı Kabul Testi (E2E UAT): Tam Yaşam Döngüsü Do�
     assert.equal(readerData.totalCount, 3);
     assert.equal(readerData.matchedCount, 2);
     assert.ok(readerData.entries.every((e) => e.category === 'bilgi' && e.score >= 7));
+  });
+
+  it('UAT-3: Gemini System-1 thinkingConfig eşlemesi ve canlı Gerçek <-> Mock mod geçişi yeniden başlatmasız çalışmalı', async () => {
+    assert.deepEqual(buildSystem1ThinkingConfig('gemini-3.5-flash-lite'), { thinkingLevel: 'MINIMAL' });
+    assert.deepEqual(buildSystem1ThinkingConfig('gemini-3.1-flash-lite'), { thinkingLevel: 'MINIMAL' });
+    assert.deepEqual(buildSystem1ThinkingConfig('gemini-2.5-flash-lite'), { thinkingBudget: 0 });
+
+    const rtInitial = await (await fetch(`${apiUrl}/api/runtime-config`)).json();
+    assert.equal(rtInitial.ok, true);
+
+    // Geçici sahte anahtar ile Gerçek moda geçiş (persist: false -> .env kirletilmez)
+    const switchReal = await (
+      await fetch(`${apiUrl}/api/runtime-config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          persist: false,
+          preset: 'real',
+          geminiApiKey: 'AIzaTestDummyKey123456',
+          geminiModel: 'gemini-3.5-flash-lite'
+        })
+      })
+    ).json();
+
+    assert.equal(switchReal.preset, 'real');
+    assert.equal(switchReal.eksiSource, 'real');
+    assert.equal(switchReal.classifier.activeProvider, 'gemini');
+    assert.equal(switchReal.classifier.model, 'gemini-3.5-flash-lite');
+
+    // Tek tıkla tekrar Mock moduna geri dönüş
+    const switchMock = await (
+      await fetch(`${apiUrl}/api/runtime-config`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          persist: false,
+          preset: 'mock',
+          geminiApiKey: ''
+        })
+      })
+    ).json();
+
+    assert.equal(switchMock.preset, 'mock');
+    assert.equal(switchMock.eksiSource, 'mock');
+    assert.equal(switchMock.classifier.activeProvider, 'mock');
+
+    // Aktif motorla başlığı yeniden sınıflandırma ucu çalışmalı
+    const reclassRes = await (
+      await fetch(`${apiUrl}/api/topics/91055/reclassify`, { method: 'POST' })
+    ).json();
+    assert.equal(reclassRes.ok, true);
+    assert.equal(reclassRes.reclassifiedCount, 3);
   });
 });

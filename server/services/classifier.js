@@ -1,7 +1,23 @@
 const config = require('../config');
 
 const VALID_CATEGORIES = ['bilgi', 'mizah', 'ironi', 'yakinma'];
-const BATCH_CHUNK_SIZE = 12;
+const BATCH_CHUNK_SIZE = 15;
+
+/**
+ * Model adına göre Jev System-1 hızında (sıfır/minimum düşünme gecikmeli) thinkingConfig üretir.
+ * - Gemini 3.x / 4.x (örn. gemini-3.5-flash-lite, gemini-3.1-flash-lite): thinkingLevel = "MINIMAL"
+ * - Gemini 2.5 (örn. gemini-2.5-flash-lite, gemini-2.5-flash): thinkingBudget = 0
+ */
+function buildSystem1ThinkingConfig(modelName) {
+  const clean = String(modelName || '').toLowerCase().trim();
+  if (/^gemini-[34]\b|^gemini-[34]\./.test(clean)) {
+    return { thinkingLevel: 'MINIMAL' };
+  }
+  if (/^gemini-2\.5/.test(clean)) {
+    return { thinkingBudget: 0 };
+  }
+  return undefined;
+}
 
 /**
  * Her sınıflandırma çıktısını kesin sözleşmeye zorlar:
@@ -66,7 +82,7 @@ function normalizeDecision(raw, providerName = 'mock') {
 
 /**
  * Deterministik Yerel Sınıflandırıcı (Mock Adapter)
- * API anahtarı olmadığında [Başlık] + [Yorum] bağlamını Türkçe dil ipuçlarıyla analiz eder.
+ * API anahtarı olmadığında veya Mock modunda [Başlık] + [Yorum] bağlamını analiz eder.
  */
 class MockClassifierAdapter {
   constructor() {
@@ -206,13 +222,16 @@ class MockClassifierAdapter {
 }
 
 /**
- * Google AI Studio Gemini Structured Output Adapter (JSON Schema + Batching #4)
+ * Google AI Studio Gemini Jev-System-1 Adapter
+ * - Ücretsiz katman (Free Tier) dostu: Flash-Lite modelleri + 15'li toplu istek (1 başlık = 1 RPM)
+ * - Sıfır/minimum düşünme gecikmesi: Gemini 3.x thinkingLevel="MINIMAL", Gemini 2.5 thinkingBudget=0
+ * - Kesin tip güvenliği: temperature=0.0 + responseMimeType="application/json" + responseSchema
  */
 class GeminiClassifierAdapter {
   constructor({ apiKey, model, fallbackAdapter }) {
     this.name = 'gemini';
     this.apiKey = apiKey;
-    this.model = model || 'gemini-2.5-flash';
+    this.model = model || 'gemini-3.5-flash-lite';
     this.fallbackAdapter = fallbackAdapter;
   }
 
@@ -247,9 +266,20 @@ class GeminiClassifierAdapter {
     };
   }
 
-  async classifyChunk(topicTitle, chunk) {
+  getCandidateModels() {
+    const candidates = [
+      this.model,
+      'gemini-3.5-flash-lite',
+      'gemini-3.1-flash-lite',
+      'gemini-2.5-flash-lite',
+      'gemini-2.5-flash'
+    ];
+    return Array.from(new Set(candidates.filter(Boolean)));
+  }
+
+  async requestModelGenerate(modelName, topicTitle, chunk) {
     const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(
-      this.model
+      modelName
     )}:generateContent?key=${encodeURIComponent(this.apiKey)}`;
 
     const formattedItems = chunk.map((e) => ({
@@ -258,12 +288,23 @@ class GeminiClassifierAdapter {
     }));
 
     const systemInstruction = [
-      'Sen Ekşi Sözlük yorumlarını Jev System-1 prensibiyle hızlı ve kesin sınıflandıran bir karar motorusun.',
-      'Her yorumu mutlaka verilen [Başlık] + [Yorum] bağlamıyla değerlendir.',
-      'Kategoriler: bilgi (bilgilendirici/analitik/geliştirici), mizah (espri/geyik), ironi (iğneleme/dalga geçme), yakinma (kişisel şikayet/trol).',
-      'score: 1 ile 10 arası entelektüel/bilgilendirici katkı puanı (tamsayı).',
-      'probabilities: 4 kategorinin toplamı 1.0 olacak olasılık dağılımı.'
+      'Sen Ekşi Sözlük yorumlarını Jev System-1 prensibiyle anında ve deterministik sınıflandıran bir karar motorusun.',
+      'Uzun açıklama yapma; her yorumu mutlaka verilen [Başlık] + [Yorum] bağlamıyla değerlendir.',
+      'Kategoriler: bilgi (somut bilgi, teknik/akademik analiz, rehber, geliştirici içerik), mizah (espri, geyik, komik benzetme), ironi (iğneleme, tersinleme, dalga geçme, (!)), yakinma (kişisel sitem, öfke, şikayet, trol).',
+      'score: 1 ile 10 arası entelektüel ve bilgilendirici katkı puanı (tamsayı).',
+      'probabilities: 4 kategorinin toplamı tam 1.0 olacak olasılık ağırlıkları.'
     ].join(' ');
+
+    const generationConfig = {
+      temperature: 0.0,
+      responseMimeType: 'application/json',
+      responseSchema: this.buildSchema()
+    };
+
+    const thinkingConfig = buildSystem1ThinkingConfig(modelName);
+    if (thinkingConfig) {
+      generationConfig.thinkingConfig = thinkingConfig;
+    }
 
     const res = await fetch(endpoint, {
       method: 'POST',
@@ -276,24 +317,49 @@ class GeminiClassifierAdapter {
             parts: [{ text: JSON.stringify({ topicTitle, items: formattedItems }) }]
           }
         ],
-        generationConfig: {
-          temperature: 0.1,
-          responseMimeType: 'application/json',
-          responseSchema: this.buildSchema()
-        }
+        generationConfig
       })
     });
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
-      throw new Error(`Gemini API hatası (${res.status}): ${errText.slice(0, 200)}`);
+      const error = new Error(`Gemini API hatası (${res.status} - ${modelName}): ${errText.slice(0, 240)}`);
+      error.httpStatus = res.status;
+      throw error;
     }
 
     const payload = await res.json();
-    const rawJsonText = payload?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
-    const parsed = JSON.parse(rawJsonText);
-    const decisions = Array.isArray(parsed?.decisions) ? parsed.decisions : [];
+    const parts = payload?.candidates?.[0]?.content?.parts || [];
+    const textPart = parts.find((p) => !p.thought && typeof p.text === 'string') || parts[0];
+    const rawJsonText = textPart?.text || '{}';
+    return JSON.parse(rawJsonText);
+  }
 
+  async classifyChunk(topicTitle, chunk, { strict = false } = {}) {
+    const modelsToTry = this.getCandidateModels();
+    let parsed = null;
+    let lastError = null;
+
+    for (const candidateModel of modelsToTry) {
+      try {
+        parsed = await this.requestModelGenerate(candidateModel, topicTitle, chunk);
+        this.model = candidateModel;
+        break;
+      } catch (err) {
+        lastError = err;
+        // Yalnızca seçilen model o projede tanımlı değilse (404) bir sonraki ücretsiz Flash-Lite modelini dene
+        if (err.httpStatus === 404 && !strict) {
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    if (!parsed) {
+      throw lastError || new Error('Uygun bir Gemini modeli yanıt vermedi.');
+    }
+
+    const decisions = Array.isArray(parsed?.decisions) ? parsed.decisions : [];
     const resultMap = new Map();
     for (const item of decisions) {
       if (item && item.entryId != null) {
@@ -301,11 +367,12 @@ class GeminiClassifierAdapter {
       }
     }
 
-    // Eksik dönen kayıt varsa güvenli yerel yedekle tamamla
-    for (const entry of chunk) {
-      const id = Number(entry.entryId);
-      if (!resultMap.has(id)) {
-        resultMap.set(id, this.fallbackAdapter.classifyOne(topicTitle, entry.content));
+    if (!strict && this.fallbackAdapter) {
+      for (const entry of chunk) {
+        const id = Number(entry.entryId);
+        if (!resultMap.has(id)) {
+          resultMap.set(id, this.fallbackAdapter.classifyOne(topicTitle, entry.content));
+        }
       }
     }
 
@@ -395,7 +462,7 @@ class JevClassifierAdapter {
 }
 
 /**
- * Strategy Yöneticisi ve Telemetri Sayacı (Cache Hit & AI Çağrı Kanıtı için)
+ * Strategy Yöneticisi ve Telemetri Sayacı
  */
 class ClassifierService {
   constructor(customConfig = config.classifier) {
@@ -407,17 +474,19 @@ class ClassifierService {
   configure(classifierConfig = config.classifier) {
     const requested = String(classifierConfig.requestedProvider || 'gemini').toLowerCase();
     this.requestedProvider = requested;
+    this.configuredModel = classifierConfig.geminiModel || 'gemini-3.5-flash-lite';
+    this.hasGeminiKey = Boolean(classifierConfig.geminiApiKey && classifierConfig.geminiApiKey.trim());
 
-    if (requested === 'gemini' && classifierConfig.geminiApiKey) {
+    if (requested === 'gemini' && this.hasGeminiKey) {
       this.adapter = new GeminiClassifierAdapter({
-        apiKey: classifierConfig.geminiApiKey,
-        model: classifierConfig.geminiModel,
+        apiKey: classifierConfig.geminiApiKey.trim(),
+        model: this.configuredModel,
         fallbackAdapter: this.mockAdapter
       });
       this.isFallback = false;
     } else if (requested === 'jev' && classifierConfig.jevApiKey) {
       this.adapter = new JevClassifierAdapter({
-        apiKey: classifierConfig.jevApiKey,
+        apiKey: classifierConfig.jevApiKey.trim(),
         apiUrl: classifierConfig.jevApiUrl,
         fallbackAdapter: this.mockAdapter
       });
@@ -444,7 +513,13 @@ class ClassifierService {
       requestedProvider: this.requestedProvider,
       activeProvider: this.adapter.name,
       isFallback: this.isFallback,
-      model: this.adapter.name === 'gemini' ? this.adapter.model : null,
+      hasGeminiKey: Boolean(this.hasGeminiKey),
+      model: this.adapter.name === 'gemini' ? this.adapter.model : this.configuredModel,
+      thinkingMode:
+        this.adapter.name === 'gemini'
+          ? buildSystem1ThinkingConfig(this.adapter.model) || null
+          : null,
+      batchChunkSize: BATCH_CHUNK_SIZE,
       stats: this.getStats()
     };
   }
@@ -457,12 +532,49 @@ class ClassifierService {
     this.stats.entriesClassified += entries.length;
     return this.adapter.classifyBatch(topicTitle, entries);
   }
+
+  async testGeminiConnection({ apiKey, model } = {}) {
+    const keyToUse = String(apiKey || config.classifier.geminiApiKey || '').trim();
+    if (!keyToUse) {
+      const err = new Error('Test için geçerli bir GEMINI_API_KEY girilmelidir.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const probeAdapter = new GeminiClassifierAdapter({
+      apiKey: keyToUse,
+      model: String(model || this.configuredModel || 'gemini-3.5-flash-lite').trim(),
+      fallbackAdapter: null
+    });
+
+    const sampleTitle = 'veritabanı indeksleme mimarisi';
+    const sampleEntry = {
+      entryId: 1,
+      content:
+        'B-Tree indeksler aralık sorgularında logaritmik erişim sağlarken, yüksek kardinaliteli metin aramalarında ters çevrilmiş indeks (FULLTEXT) tercih edilir.'
+    };
+
+    const startedAt = Date.now();
+    const map = await probeAdapter.classifyChunk(sampleTitle, [sampleEntry], { strict: false });
+    const latencyMs = Date.now() - startedAt;
+    const sampleDecision = map.get(1);
+
+    return {
+      ok: true,
+      modelUsed: probeAdapter.model,
+      thinkingConfig: buildSystem1ThinkingConfig(probeAdapter.model) || null,
+      latencyMs,
+      sampleDecision
+    };
+  }
 }
 
 const classifierService = new ClassifierService();
 
 module.exports = {
   VALID_CATEGORIES,
+  BATCH_CHUNK_SIZE,
+  buildSystem1ThinkingConfig,
   normalizeDecision,
   MockClassifierAdapter,
   GeminiClassifierAdapter,

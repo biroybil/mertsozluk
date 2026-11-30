@@ -13,10 +13,23 @@ const CHANNELS = [
   { slug: 'saglik', name: 'Sağlık' }
 ];
 
+const FREE_TIER_GEMINI_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-2.5-flash-lite',
+  'gemini-2.5-flash'
+];
+
+const mockPort = Number(process.env.MOCK_EKSI_PORT || 4000);
+const defaultMockEksiUrl = `http://localhost:${mockPort}`;
+const defaultRealEksiUrl = (process.env.REAL_EKSI_BASE_URL || 'https://eksisozluk.com').replace(/\/+$/, '');
+
 const config = {
   port: Number(process.env.PORT || 3000),
-  mockEksiPort: Number(process.env.MOCK_EKSI_PORT || 4000),
-  eksiBaseUrl: (process.env.EKSI_BASE_URL || 'http://localhost:4000').replace(/\/+$/, ''),
+  mockEksiPort: mockPort,
+  mockEksiBaseUrl: defaultMockEksiUrl,
+  realEksiBaseUrl: defaultRealEksiUrl,
+  eksiBaseUrl: (process.env.EKSI_BASE_URL || defaultMockEksiUrl).replace(/\/+$/, ''),
   db: {
     host: process.env.DB_HOST || '127.0.0.1',
     port: Number(process.env.DB_PORT || 3306),
@@ -27,7 +40,8 @@ const config = {
   classifier: {
     requestedProvider: (process.env.CLASSIFIER_PROVIDER || 'gemini').toLowerCase(),
     geminiApiKey: (process.env.GEMINI_API_KEY || '').trim(),
-    geminiModel: (process.env.GEMINI_MODEL || 'gemini-2.5-flash').trim(),
+    geminiModel: (process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite').trim(),
+    availableGeminiModels: FREE_TIER_GEMINI_MODELS,
     jevApiKey: (process.env.JEV_API_KEY || '').trim(),
     jevApiUrl: (process.env.JEV_API_URL || 'https://api.jev.ai/v1/classify').trim()
   },

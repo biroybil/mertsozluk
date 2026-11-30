@@ -3,17 +3,20 @@ const express = require('express');
 const cors = require('cors');
 const config = require('./config');
 const { classifierService } = require('./services/classifier');
+const { getRuntimeState, applyRuntimeSettings } = require('./services/runtimeSettings');
 const {
   syncChannel,
   ingestFromExtension,
   listTopics,
   getTopicEntries,
   searchTopics,
-  lookupTopics
+  lookupTopics,
+  reclassifyTopic
 } = require('./services/topicService');
 
-function createApp({ eksiBaseUrl = config.eksiBaseUrl, classifier = classifierService } = {}) {
+function createApp({ eksiBaseUrl, classifier = classifierService } = {}) {
   const app = express();
+  const resolveEksiBaseUrl = () => eksiBaseUrl || config.eksiBaseUrl;
 
   // Chrome Eklentisi ve Private Network Access (PNA) uyumluluğu
   app.use((req, res, next) => {
@@ -33,14 +36,55 @@ function createApp({ eksiBaseUrl = config.eksiBaseUrl, classifier = classifierSe
 
   // Sistem & Karar Motoru Durumu
   app.get('/api/status', (_req, res) => {
+    const runtime = getRuntimeState({
+      classifier,
+      eksiBaseUrlOverride: eksiBaseUrl
+    });
     res.json({
       ok: true,
       service: 'suzgec-api',
-      eksiBaseUrl,
+      preset: runtime.preset,
+      eksiSource: runtime.eksiSource,
+      eksiBaseUrl: resolveEksiBaseUrl(),
       highDensityThreshold: config.highDensityThreshold,
       channels: config.channels,
-      classifier: classifier.getStatus()
+      classifier: runtime.classifier
     });
+  });
+
+  // Gerçek <-> Mock Canlı Çalışma Zamanı Ayarları
+  app.get('/api/runtime-config', (_req, res) => {
+    res.json(
+      getRuntimeState({
+        classifier,
+        eksiBaseUrlOverride: eksiBaseUrl
+      })
+    );
+  });
+
+  app.post('/api/runtime-config', (req, res, next) => {
+    try {
+      const persist = req.body?.persist !== false;
+      const updated = applyRuntimeSettings(req.body || {}, {
+        classifier,
+        persist
+      });
+      res.json(updated);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.post('/api/runtime-config/test-gemini', async (req, res, next) => {
+    try {
+      const result = await classifier.testGeminiConnection({
+        apiKey: req.body?.geminiApiKey,
+        model: req.body?.geminiModel
+      });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
   });
 
   app.get('/api/channels', (_req, res) => {
@@ -51,7 +95,7 @@ function createApp({ eksiBaseUrl = config.eksiBaseUrl, classifier = classifierSe
   app.post('/api/sync/:channel', async (req, res, next) => {
     try {
       const result = await syncChannel(req.params.channel, {
-        baseUrl: eksiBaseUrl,
+        baseUrl: resolveEksiBaseUrl(),
         classifier
       });
       res.json(result);
@@ -63,6 +107,7 @@ function createApp({ eksiBaseUrl = config.eksiBaseUrl, classifier = classifierSe
   // Tüm 9 Kanalı Tek Seferde Senkronize Etme (#3 Cold Start)
   app.post('/api/sync-all', async (_req, res, next) => {
     try {
+      const currentBase = resolveEksiBaseUrl();
       let totalTopics = 0;
       let totalNewEntries = 0;
       let totalCached = 0;
@@ -70,7 +115,7 @@ function createApp({ eksiBaseUrl = config.eksiBaseUrl, classifier = classifierSe
 
       for (const ch of config.channels) {
         const resChannel = await syncChannel(ch.slug, {
-          baseUrl: eksiBaseUrl,
+          baseUrl: currentBase,
           classifier
         });
         totalTopics += resChannel.topicsSynced;
@@ -110,9 +155,10 @@ function createApp({ eksiBaseUrl = config.eksiBaseUrl, classifier = classifierSe
   app.get('/api/topics', async (req, res, next) => {
     try {
       const channel = req.query.channel || 'gundem';
-      const minInfoRatio = req.query.minInfoRatio !== undefined
-        ? Number(req.query.minInfoRatio)
-        : config.highDensityThreshold;
+      const minInfoRatio =
+        req.query.minInfoRatio !== undefined
+          ? Number(req.query.minInfoRatio)
+          : config.highDensityThreshold;
       const topics = await listTopics({ channel, minInfoRatio });
       res.json({
         channel,
@@ -136,6 +182,16 @@ function createApp({ eksiBaseUrl = config.eksiBaseUrl, classifier = classifierSe
         minScore: req.query.minScore || 1,
         includeFiltered
       });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Seçili Başlığı Aktif Karar Motoruyla Yeniden Sınıflandırma
+  app.post('/api/topics/:id/reclassify', async (req, res, next) => {
+    try {
+      const result = await reclassifyTopic(req.params.id, { classifier });
       res.json(result);
     } catch (err) {
       next(err);

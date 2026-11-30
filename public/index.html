@@ -33,10 +33,19 @@
       </div>
 
       <div class="topbar-actions">
-        <div id="classifier-badge" class="engine-badge" data-provider="loading" title="Aktif Sınıflandırma Karar Motoru">
+        <div class="preset-switch" role="group" aria-label="Hızlı Çalışma Modu Geçişi">
+          <button id="preset-mock-btn" type="button" class="preset-btn active" title="Mock AI + Sahte Ekşi (localhost:4000)">
+            Mock
+          </button>
+          <button id="preset-real-btn" type="button" class="preset-btn" title="Gerçek Gemini System-1 AI + Gerçek Ekşi Sözlük">
+            Gerçek
+          </button>
+        </div>
+        <button id="classifier-badge" type="button" class="engine-badge engine-badge-btn" data-provider="loading" title="Karar Motoru & Veri Kaynağı Ayarları">
           <span class="engine-dot"></span>
           <span id="classifier-badge-text">Motor: ...</span>
-        </div>
+          <span class="gear-icon" aria-hidden="true">⚙</span>
+        </button>
         <button id="sync-channel-btn" type="button" class="btn btn-secondary">Kanalı Yenile</button>
       </div>
     </div>
@@ -94,9 +103,14 @@
       <div class="reader-header-card">
         <div class="reader-top-row">
           <button id="reader-back-btn" type="button" class="btn-back">← Listeye Dön</button>
-          <button id="open-topic-eksi-btn" type="button" class="btn btn-eksi">
-            Başlığı Ekşi'de Aç ↗
-          </button>
+          <div class="reader-top-actions">
+            <button id="reclassify-topic-btn" type="button" class="btn btn-secondary" title="Entry'leri aktif karar motoruyla yeniden sınıflandır">
+              Aktif Motorla Yeniden Analiz Et
+            </button>
+            <button id="open-topic-eksi-btn" type="button" class="btn btn-eksi">
+              Başlığı Ekşi'de Aç ↗
+            </button>
+          </div>
         </div>
         <h1 id="reader-topic-title" class="reader-title"></h1>
         <div id="reader-topic-meta" class="reader-topic-meta"></div>
@@ -139,6 +153,84 @@
       <div id="reader-entries-list" class="entries-list"></div>
     </section>
   </main>
+
+  <!-- CANLI MOD & GEMINI SYSTEM-1 AYAR MODALI -->
+  <div id="runtime-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="runtime-modal-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <div>
+          <h2 id="runtime-modal-title">Çalışma Modu & Gemini System-1 Ayarları</h2>
+          <p class="modal-sub">Sunucuyu yeniden başlatmadan Mock ve Gerçek mod arasında geçiş yapın.</p>
+        </div>
+        <button id="close-runtime-modal-btn" type="button" class="modal-close-btn" aria-label="Kapat">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="form-field">
+          <label class="field-label" for="rt-classifier-select">1. Sınıflandırma Karar Motoru</label>
+          <select id="rt-classifier-select" class="field-input">
+            <option value="mock">Mock (Yerel Deterministik — 0 ms, Ücretsiz)</option>
+            <option value="gemini">Gemini AI (Jev System-1 Modu — JSON Schema + Minimal Thinking)</option>
+          </select>
+        </div>
+
+        <div class="form-field">
+          <label class="field-label" for="rt-gemini-model">2. Ücretsiz Gemini System-1 Modeli</label>
+          <select id="rt-gemini-model" class="field-input">
+            <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Önerilen Ücretsiz System-1)</option>
+            <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (Ücretsiz Alternatif)</option>
+            <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (Eski Proje Anahtarları İçin)</option>
+            <option value="gemini-2.5-flash">gemini-2.5-flash</option>
+          </select>
+          <small class="field-hint">
+            Otomatik olarak <code>temperature: 0.0</code>, <code>thinkingLevel: MINIMAL</code> ve 15'li toplu JSON şema ile çalışır.
+          </small>
+        </div>
+
+        <div class="form-field">
+          <label class="field-label" for="rt-gemini-key">3. Google AI Studio API Anahtarı (GEMINI_API_KEY)</label>
+          <input
+            id="rt-gemini-key"
+            type="password"
+            class="field-input"
+            placeholder="AIzaSy... (Kayıtlı anahtarı korumak için boş bırakabilirsiniz)"
+            autocomplete="off"
+          />
+          <small id="rt-key-status" class="field-hint">Anahtar durumu kontrol ediliyor...</small>
+        </div>
+
+        <div class="form-field">
+          <label class="field-label" for="rt-eksi-source">4. Ekşi Sözlük Veri & Pencere Kaynağı</label>
+          <select id="rt-eksi-source" class="field-input">
+            <option value="mock">Sahte Ekşi Sunucusu (http://localhost:4000 — Güvenli Test)</option>
+            <option value="real">Gerçek Ekşi Sözlük (https://eksisozluk.com — Canlı Oturum & Eklenti)</option>
+          </select>
+        </div>
+
+        <div class="form-field">
+          <label class="field-label" for="rt-real-eksi-url">Gerçek Ekşi Alan Adı (Ayna domain değişirse güncelleyebilirsiniz)</label>
+          <input
+            id="rt-real-eksi-url"
+            type="url"
+            class="field-input"
+            value="https://eksisozluk.com"
+            placeholder="https://eksisozluk.com"
+          />
+        </div>
+
+        <div id="rt-feedback" class="rt-feedback hidden"></div>
+      </div>
+
+      <div class="modal-foot">
+        <button id="rt-test-gemini-btn" type="button" class="btn btn-secondary">
+          Gemini Anahtarını Test Et
+        </button>
+        <button id="rt-save-btn" type="button" class="btn btn-eksi">
+          Kaydet & Anında Uygula
+        </button>
+      </div>
+    </div>
+  </div>
 
   <script src="./app.js"></script>
 </body>

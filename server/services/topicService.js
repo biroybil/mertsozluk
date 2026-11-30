@@ -688,6 +688,87 @@ async function lookupTopics({ topicIds = [], urls = [] } = {}) {
   return { results };
 }
 
+/**
+ * POST /api/topics/:id/reclassify — Seçili başlığın önbellekteki entry'lerini aktif karar motoruyla (örn. Gemini veya Mock) yeniden sınıflandırır.
+ */
+async function reclassifyTopic(topicIdentifier, { classifier = classifierService } = {}) {
+  const pool = getPool();
+  const numericId = Number(topicIdentifier);
+  if (!Number.isInteger(numericId) || numericId <= 0) {
+    const err = new Error('Geçersiz başlık kimliği.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const [topicRows] = await pool.query(
+    `SELECT * FROM topics WHERE id = ? OR eksi_topic_id = ? ORDER BY (eksi_topic_id = ?) DESC LIMIT 1`,
+    [numericId, numericId, numericId]
+  );
+
+  const topicRow = topicRows[0];
+  if (!topicRow) {
+    const err = new Error('Başlık bulunamadı.');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const [entryRows] = await pool.query(
+    `SELECT entry_id, content FROM entries WHERE topic_id = ? ORDER BY entry_id ASC`,
+    [topicRow.id]
+  );
+
+  if (entryRows.length === 0) {
+    return {
+      ok: true,
+      reclassifiedCount: 0,
+      provider: classifier.getStatus().activeProvider,
+      topic: formatTopicRow(topicRow)
+    };
+  }
+
+  const entriesPayload = entryRows.map((r) => ({
+    entryId: Number(r.entry_id),
+    content: r.content
+  }));
+
+  const decisionsMap = await classifier.classifyEntries(topicRow.title, entriesPayload);
+
+  for (const row of entriesPayload) {
+    const dec = decisionsMap.get(row.entryId);
+    if (!dec) continue;
+    await pool.query(
+      `UPDATE entries
+       SET category = ?,
+           score = ?,
+           prob_bilgi = ?,
+           prob_mizah = ?,
+           prob_ironi = ?,
+           prob_yakinma = ?,
+           classifier_provider = ?
+       WHERE topic_id = ? AND entry_id = ?`,
+      [
+        dec.category,
+        dec.score,
+        dec.probabilities.bilgi,
+        dec.probabilities.mizah,
+        dec.probabilities.ironi,
+        dec.probabilities.yakinma,
+        dec.provider,
+        topicRow.id,
+        row.entryId
+      ]
+    );
+  }
+
+  const updatedTopic = await recalculateTopicRatios(pool, topicRow.id);
+  return {
+    ok: true,
+    reclassifiedCount: entriesPayload.length,
+    provider: classifier.getStatus().activeProvider,
+    topic: updatedTopic
+  };
+}
+
 module.exports = {
   formatTopicRow,
   formatEntryRow,
@@ -698,5 +779,6 @@ module.exports = {
   listTopics,
   getTopicEntries,
   searchTopics,
-  lookupTopics
+  lookupTopics,
+  reclassifyTopic
 };
