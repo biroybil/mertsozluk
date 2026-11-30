@@ -1,0 +1,137 @@
+const { describe, it, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { JSDOM } = require('jsdom');
+
+const { getPool, closePool } = require('../server/db/pool');
+const { startServer } = require('../server/index');
+const { startMockEksiServer } = require('../mock-eksi/server');
+const extSelectors = require('../extension/selectors');
+const extContent = require('../extension/content');
+const extBackground = require('../extension/background');
+
+describe('FAZ 5 — Kullanıcı Kabul Testi (E2E UAT): Tam Yaşam Döngüsü Doğrulaması', () => {
+  let mockEksi = null;
+  let suzgecServer = null;
+  let mockEksiUrl = '';
+  let apiUrl = '';
+
+  before(async () => {
+    const pool = getPool();
+    await pool.query('DELETE FROM entries').catch(() => {});
+    await pool.query('DELETE FROM topic_channels').catch(() => {});
+    await pool.query('DELETE FROM topics').catch(() => {});
+
+    mockEksi = await startMockEksiServer(0);
+    mockEksiUrl = `http://127.0.0.1:${mockEksi.port}`;
+
+    // Soğuk başlangıç (#3 autoSeedIfEmpty: true) dahil tam sunucu başlatma
+    suzgecServer = await startServer({
+      port: 0,
+      eksiBaseUrl: mockEksiUrl,
+      autoSeedIfEmpty: true
+    });
+    apiUrl = `http://127.0.0.1:${suzgecServer.port}`;
+
+    global.chrome = {
+      storage: {
+        local: {
+          async get(defaults) {
+            return { ...defaults, enabled: true, apiBaseUrl: apiUrl };
+          },
+          async set() {}
+        }
+      },
+      runtime: {
+        lastError: null,
+        sendMessage(message, cb) {
+          extBackground
+            .handleRuntimeMessage(message)
+            .then((res) => cb(res))
+            .catch((err) => cb({ ok: false, error: err.message }));
+        }
+      }
+    };
+  });
+
+  after(async () => {
+    delete global.chrome;
+    if (suzgecServer?.server) {
+      await new Promise((r) => suzgecServer.server.close(r));
+    }
+    if (mockEksi?.server) {
+      await new Promise((r) => mockEksi.server.close(r));
+    }
+    await closePool();
+  });
+
+  it('UAT-1: Soğuk başlangıç sonrası 9 kanalın tamamı yüksek yoğunluklu kürasyon akışına hazır olmalı', async () => {
+    const status = await (await fetch(`${apiUrl}/api/status`)).json();
+    assert.equal(status.ok, true);
+    assert.equal(status.channels.length, 9);
+
+    for (const ch of status.channels) {
+      const feed = await (await fetch(`${apiUrl}/api/topics?channel=${ch.slug}&minInfoRatio=0.5`)).json();
+      assert.ok(feed.topics.length >= 3, `${ch.slug} kanalında en az 3 yüksek yoğunluklu başlık bulunmalı`);
+      assert.ok(feed.topics.every((t) => t.infoRatio >= 0.5));
+    }
+  });
+
+  it('UAT-2: Gerçek Ekşi DOM sayfasından pasif eklentiyle beslenen yeni Türkçe başlık anında Web Okuyucuda aranıp filtrelenebilmeli', async () => {
+    const simulatedEksiUrl = 'https://eksisozluk.com/rust-odunc-alma-denetleyicisi-ve-bellek-guvenligi--91055';
+    const simulatedEksiHtml = `
+      <!DOCTYPE html>
+      <html lang="tr">
+      <body>
+        <nav id="sub-navigation"><ul><li><a class="active" data-channel="teknoloji" href="/basliklar/kanal/teknoloji">#teknoloji</a></li></ul></nav>
+        <aside id="index-section">
+          <ul class="topic-list">
+            <li><a href="/rust-odunc-alma-denetleyicisi-ve-bellek-guvenligi--91055">rust ödünç alma denetleyicisi ve bellek güvenliği <small>3</small></a></li>
+          </ul>
+        </aside>
+        <main id="content-body">
+          <h1 id="title" data-id="91055" data-title="rust ödünç alma denetleyicisi ve bellek güvenliği" data-slug="rust-odunc-alma-denetleyicisi-ve-bellek-guvenligi">
+            <a href="/rust-odunc-alma-denetleyicisi-ve-bellek-guvenligi--91055"><span itemprop="name">rust ödünç alma denetleyicisi ve bellek güvenliği</span></a>
+          </h1>
+          <ul id="entry-item-list">
+            <li data-id="980001" data-author="derleyici_notu">
+              <div class="content">temel prensip olarak derleme zamanında sahiplik (ownership) ve yaşam süresi kurallarını doğrulayarak çöp toplayıcıya ihtiyaç duymadan bellek güvenliğini standartlaştırır.</div>
+              <footer><a class="entry-date" href="/entry/980001">30.11.2026 21:00</a><a class="entry-author" href="/biri/derleyici-notu">derleyici_notu</a></footer>
+            </li>
+            <li data-id="980002" data-author="sistem_mimari">
+              <div class="content">teknik literatürde veri yarışlarını (data race) tip sistemi düzeyinde engelleyen yaklaşımıyla eşzamanlı sistemlerde ölçülebilir kararlılık optimizasyonu sağlar.</div>
+              <footer><a class="entry-date" href="/entry/980002">30.11.2026 21:05</a><a class="entry-author" href="/biri/sistem-mimari">sistem_mimari</a></footer>
+            </li>
+            <li data-id="980003" data-author="gece_kodcusu">
+              <div class="content">ilk hafta derleyiciyle kavga ettirip ikinci hafta kahkaha attıran tatlı bir öğrenme eğrisine sahip eğlenceli geyik konusu ahaha.</div>
+              <footer><a class="entry-date" href="/entry/980003">30.11.2026 21:12</a><a class="entry-author" href="/biri/gece-kodcusu">gece_kodcusu</a></footer>
+            </li>
+          </ul>
+        </main>
+      </body>
+      </html>
+    `;
+
+    // 1) Eklenti yeni Ekşi sayfasını pasif olarak okur ve sol sütuna rozeti basar
+    const eksiDom = new JSDOM(simulatedEksiHtml, { url: simulatedEksiUrl });
+    eksiDom.window.SuzgecSelectors = extSelectors;
+    await extContent.runPassiveCycle(eksiDom.window.document, simulatedEksiUrl);
+
+    const sidebarBadge = eksiDom.window.document.querySelector('.suzgec-ratio-badge[data-topic-id="91055"]');
+    assert.ok(sidebarBadge, 'Yeni beslenen başlığın yanına canlı oran rozeti basılmalı');
+    assert.equal(sidebarBadge.textContent, '%67 Bilgi');
+    eksiDom.window.close();
+
+    // 2) Kullanıcı Süzgeç AI Web uygulamasında Türkçe karakterlerle ("ödünç alma") arama yapar
+    const searchRes = await (await fetch(`${apiUrl}/api/search?q=${encodeURIComponent('ödünç alma')}&mode=full`)).json();
+    assert.equal(searchRes.highDensity.length, 1);
+    assert.equal(searchRes.highDensity[0].eksiTopicId, 91055);
+
+    // 3) Okuyucu API'sinden "bilgi" filtreli yorumları çeker
+    const readerData = await (
+      await fetch(`${apiUrl}/api/topics/91055/entries?categories=bilgi&mode=OR&minScore=7`)
+    ).json();
+    assert.equal(readerData.totalCount, 3);
+    assert.equal(readerData.matchedCount, 2);
+    assert.ok(readerData.entries.every((e) => e.category === 'bilgi' && e.score >= 7));
+  });
+});
