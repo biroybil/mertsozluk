@@ -1,0 +1,662 @@
+(function () {
+  'use strict';
+
+  const CATEGORY_LABELS = {
+    bilgi: 'Bilgi',
+    mizah: 'Mizah',
+    ironi: 'İroni',
+    yakinma: 'Yakınma'
+  };
+
+  const PROVIDER_LABELS = {
+    gemini: 'Gemini AI',
+    jev: 'Jev System-1',
+    mock: 'Mock (Yerel)'
+  };
+
+  const state = {
+    activeView: 'feed', // 'feed' | 'search' | 'reader'
+    previousListView: 'feed',
+    activeChannel: 'gundem',
+    channels: [],
+    eksiBaseUrl: 'http://localhost:4000',
+    currentTopic: null,
+    readerFilters: {
+      categories: new Set(), // boş = Tümü
+      mode: 'OR',
+      minScore: 1,
+      showFaded: false
+    },
+    lastSearchFull: null
+  };
+
+  let eksiPopup = null;
+  let popupOpenedAt = 0;
+  let dropdownTimer = null;
+
+  // DOM Referansları
+  const el = {
+    brandHome: document.getElementById('brand-home'),
+    searchWrapper: document.getElementById('search-wrapper'),
+    searchForm: document.getElementById('search-form'),
+    searchInput: document.getElementById('search-input'),
+    searchDropdown: document.getElementById('search-dropdown'),
+    classifierBadge: document.getElementById('classifier-badge'),
+    classifierBadgeText: document.getElementById('classifier-badge-text'),
+    syncChannelBtn: document.getElementById('sync-channel-btn'),
+    channelList: document.getElementById('channel-list'),
+    popupBanner: document.getElementById('popup-status-banner'),
+    closePopupNowBtn: document.getElementById('close-popup-now-btn'),
+
+    feedView: document.getElementById('feed-view'),
+    feedTitle: document.getElementById('feed-title'),
+    feedCount: document.getElementById('feed-count'),
+    feedList: document.getElementById('feed-list'),
+
+    searchView: document.getElementById('search-view'),
+    searchBackBtn: document.getElementById('search-back-btn'),
+    searchHeading: document.getElementById('search-heading'),
+    searchSummary: document.getElementById('search-summary'),
+    searchHighList: document.getElementById('search-high-list'),
+    searchLowSection: document.getElementById('search-low-section'),
+    toggleLowDensityBtn: document.getElementById('toggle-low-density-btn'),
+    searchLowList: document.getElementById('search-low-list'),
+
+    readerView: document.getElementById('reader-view'),
+    readerBackBtn: document.getElementById('reader-back-btn'),
+    openTopicEksiBtn: document.getElementById('open-topic-eksi-btn'),
+    readerTopicTitle: document.getElementById('reader-topic-title'),
+    readerTopicMeta: document.getElementById('reader-topic-meta'),
+    categoryChips: document.getElementById('category-chips'),
+    modeOrBtn: document.getElementById('mode-or-btn'),
+    modeAndBtn: document.getElementById('mode-and-btn'),
+    minScoreSlider: document.getElementById('min-score-slider'),
+    minScoreValue: document.getElementById('min-score-value'),
+    showFadedCheckbox: document.getElementById('show-faded-checkbox'),
+    readerStatsBar: document.getElementById('reader-stats-bar'),
+    readerEntriesList: document.getElementById('reader-entries-list')
+  };
+
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  function pct(ratio) {
+    return Math.round(Number(ratio || 0) * 100);
+  }
+
+  function formatRatioSummary(topic) {
+    const parts = [
+      { key: 'bilgi', label: 'Bilgi', val: pct(topic.infoRatio) },
+      { key: 'mizah', label: 'Mizah', val: pct(topic.humorRatio) },
+      { key: 'ironi', label: 'İroni', val: pct(topic.ironyRatio) },
+      { key: 'yakinma', label: 'Yakınma', val: pct(topic.complaintRatio) }
+    ].filter((p) => p.val > 0);
+
+    if (parts.length === 0) return 'Bilgi %0';
+    return parts.map((p) => `${p.label} %${p.val}`).join(' | ');
+  }
+
+  function renderStackedBar(probsOrRatios) {
+    const b = pct(probsOrRatios.bilgi ?? probsOrRatios.infoRatio);
+    const m = pct(probsOrRatios.mizah ?? probsOrRatios.humorRatio);
+    const i = pct(probsOrRatios.ironi ?? probsOrRatios.ironyRatio);
+    const y = Math.max(0, 100 - (b + m + i));
+
+    return `
+      <div class="ratio-bar" aria-hidden="true">
+        <span class="ratio-seg-bilgi" style="width:${b}%"></span>
+        <span class="ratio-seg-mizah" style="width:${m}%"></span>
+        <span class="ratio-seg-ironi" style="width:${i}%"></span>
+        <span class="ratio-seg-yakinma" style="width:${y}%"></span>
+      </div>
+    `;
+  }
+
+  // ==================== SENKRON WINDOW.OPEN ("eksiPencere") & FOCUS OTOMATİK KAPATMA ====================
+  function updatePopupBanner() {
+    const isOpen = Boolean(eksiPopup && !eksiPopup.closed);
+    el.popupBanner.classList.toggle('hidden', !isOpen);
+  }
+
+  function openEksiPopup(targetUrl) {
+    if (!targetUrl) return null;
+    const width = 960;
+    const height = 720;
+    const availW = (window.screen && window.screen.availWidth) || window.innerWidth || 1440;
+    const availH = (window.screen && window.screen.availHeight) || window.innerHeight || 900;
+    const left = Math.max(0, Math.round((availW - width) / 2));
+    const top = Math.max(0, Math.round((availH - height) / 2));
+    const features = `width=${width},height=${height},left=${left},top=${top},popup=yes`;
+
+    popupOpenedAt = Date.now();
+    eksiPopup = window.open(targetUrl, 'eksiPencere', features);
+    updatePopupBanner();
+    return eksiPopup;
+  }
+
+  function closeEksiPopup() {
+    if (eksiPopup && !eksiPopup.closed) {
+      eksiPopup.close();
+    }
+    eksiPopup = null;
+    updatePopupBanner();
+  }
+
+  window.addEventListener('focus', () => {
+    if (Date.now() - popupOpenedAt < 80) return;
+    closeEksiPopup();
+  });
+
+  el.closePopupNowBtn.addEventListener('click', () => {
+    closeEksiPopup();
+  });
+
+  // ==================== GÖRÜNÜM GEÇİŞLERİ ====================
+  function setView(viewName) {
+    state.activeView = viewName;
+    el.feedView.classList.toggle('hidden', viewName !== 'feed');
+    el.searchView.classList.toggle('hidden', viewName !== 'search');
+    el.readerView.classList.toggle('hidden', viewName !== 'reader');
+  }
+
+  function hideDropdown() {
+    el.searchDropdown.classList.add('hidden');
+    el.searchDropdown.innerHTML = '';
+  }
+
+  // ==================== DURUM VE KANALLAR ====================
+  async function loadStatusAndChannels() {
+    const res = await fetch('/api/status');
+    if (!res.ok) throw new Error(`Durum alınamadı (${res.status})`);
+    const data = await res.json();
+
+    state.channels = data.channels || [];
+    state.eksiBaseUrl = data.eksiBaseUrl || state.eksiBaseUrl;
+
+    const activeProv = data.classifier?.activeProvider || 'mock';
+    const label = PROVIDER_LABELS[activeProv] || activeProv.toUpperCase();
+    el.classifierBadge.setAttribute('data-provider', activeProv);
+    el.classifierBadgeText.textContent = `Karar Motoru: ${label}`;
+
+    renderChannels();
+  }
+
+  function renderChannels() {
+    el.channelList.innerHTML = '';
+    state.channels.forEach((ch) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = `channel-btn${ch.slug === state.activeChannel ? ' active' : ''}`;
+      btn.dataset.channel = ch.slug;
+      btn.textContent = `#${ch.name}`;
+      btn.addEventListener('click', () => {
+        selectChannel(ch.slug);
+      });
+      el.channelList.appendChild(btn);
+    });
+  }
+
+  async function selectChannel(channelSlug) {
+    state.activeChannel = channelSlug;
+    state.previousListView = 'feed';
+    renderChannels();
+    hideDropdown();
+    setView('feed');
+    await loadChannelTopics(channelSlug);
+  }
+
+  // ==================== YÜKSEK YOĞUNLUKLU BAŞLIK KARTI ÜRETİCİ ====================
+  function createHighDensityTopicCard(topic) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'topic-card';
+    btn.dataset.eksiTopicId = String(topic.eksiTopicId);
+    btn.dataset.highDensity = 'true';
+
+    btn.innerHTML = `
+      <div class="topic-card-top">
+        <span class="topic-channel-tag">#${escapeHtml(topic.channel)}</span>
+        <span>${topic.entryCount} entry</span>
+      </div>
+      <h2 class="topic-card-title">${escapeHtml(topic.title)}</h2>
+      <div>
+        <div class="ratio-summary-text">${escapeHtml(formatRatioSummary(topic))}</div>
+        ${renderStackedBar(topic)}
+      </div>
+    `;
+
+    // Yüksek yoğunluklu başlık -> Site içi temiz okuyucuyu açar
+    btn.addEventListener('click', () => {
+      state.previousListView = state.activeView === 'search' ? 'search' : 'feed';
+      openReader(topic.eksiTopicId);
+    });
+
+    return btn;
+  }
+
+  async function loadChannelTopics(channelSlug) {
+    const chObj = state.channels.find((c) => c.slug === channelSlug) || { name: channelSlug };
+    el.feedTitle.textContent = `#${chObj.name.toLowerCase()}`;
+
+    const res = await fetch(`/api/topics?channel=${encodeURIComponent(channelSlug)}&minInfoRatio=0.5`);
+    if (!res.ok) throw new Error(`Başlıklar alınamadı (${res.status})`);
+    const data = await res.json();
+
+    const topics = data.topics || [];
+    el.feedCount.textContent = `${topics.length} başlık`;
+    el.feedList.innerHTML = '';
+
+    if (topics.length === 0) {
+      el.feedList.innerHTML = `
+        <div class="empty-state">
+          Bu kanalda henüz geliştirici yoğunluğu %50 ve üzeri başlık bulunmuyor.
+          Üstteki <strong>Kanalı Yenile</strong> düğmesiyle kaynak veriyi çekebilirsiniz.
+        </div>
+      `;
+      return;
+    }
+
+    topics.forEach((t) => {
+      el.feedList.appendChild(createHighDensityTopicCard(t));
+    });
+  }
+
+  // ==================== AKILLI ARAMA (ANLIK DROPDOWN + ENTER TAM EKRAN + AŞAĞI OK) ====================
+  function createDropdownRow(topic, isHigh) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = 'dropdown-item';
+    item.dataset.eksiTopicId = String(topic.eksiTopicId);
+    item.dataset.density = isHigh ? 'high' : 'low';
+
+    const metaText = isHigh
+      ? `Bilgi %${pct(topic.infoRatio)}`
+      : `Bilgi %${pct(topic.infoRatio)} ↗`;
+
+    item.innerHTML = `
+      <span class="dropdown-item-title">${escapeHtml(topic.title)}</span>
+      <span class="dropdown-item-meta ${isHigh ? 'high' : 'low'}">${escapeHtml(metaText)}</span>
+    `;
+
+    item.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      hideDropdown();
+      if (isHigh) {
+        state.previousListView = state.activeView === 'search' ? 'search' : 'feed';
+        openReader(topic.eksiTopicId);
+      } else {
+        // Düşük yoğunluklu başlık: ASLA okuyucu açılmaz, doğrudan senkron window.open ("eksiPencere") açılır!
+        openEksiPopup(topic.eksiUrl);
+      }
+    });
+
+    return item;
+  }
+
+  async function runDropdownSearch(rawQuery) {
+    const q = String(rawQuery || '').trim();
+    if (!q) {
+      hideDropdown();
+      return;
+    }
+
+    const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&mode=dropdown`);
+    if (!res.ok) return;
+    const data = await res.json();
+
+    el.searchDropdown.innerHTML = '';
+    const hasAny = data.highDensity.length > 0 || data.lowDensity.length > 0;
+
+    if (!hasAny) {
+      const empty = document.createElement('div');
+      empty.className = 'dropdown-notice';
+      empty.textContent = `"${q}" için eşleşen başlık bulunamadı.`;
+      el.searchDropdown.appendChild(empty);
+      el.searchDropdown.classList.remove('hidden');
+      return;
+    }
+
+    if (data.emptyHighNotice) {
+      const notice = document.createElement('div');
+      notice.className = 'dropdown-notice';
+      notice.textContent = data.emptyHighNotice;
+      el.searchDropdown.appendChild(notice);
+    }
+
+    data.highDensity.forEach((t) => {
+      el.searchDropdown.appendChild(createDropdownRow(t, true));
+    });
+
+    if (data.dividerLabel && data.lowDensity.length > 0) {
+      const div = document.createElement('div');
+      div.className = 'dropdown-divider';
+      div.textContent = data.dividerLabel;
+      el.searchDropdown.appendChild(div);
+    }
+
+    data.lowDensity.forEach((t) => {
+      el.searchDropdown.appendChild(createDropdownRow(t, false));
+    });
+
+    el.searchDropdown.classList.remove('hidden');
+  }
+
+  async function runFullSearch(rawQuery) {
+    const q = String(rawQuery || '').trim();
+    if (!q) return;
+
+    hideDropdown();
+    const res = await fetch(`/api/search?q=${encodeURIComponent(q)}&mode=full`);
+    if (!res.ok) return;
+    const data = await res.json();
+    state.lastSearchFull = data;
+
+    setView('search');
+    el.searchHeading.textContent = `"${data.query}" arama sonuçları`;
+    el.searchHighList.innerHTML = '';
+    el.searchLowList.innerHTML = '';
+
+    if (data.highDensity.length >= 3) {
+      el.searchSummary.textContent = `${data.highDensity.length} yüksek geliştirici yoğunluklu başlık bulundu (diğer türler gizlendi).`;
+    } else if (data.highDensity.length > 0) {
+      el.searchSummary.textContent = `${data.highDensity.length} yüksek geliştirici yoğunluklu başlık listelendi.`;
+    } else {
+      el.searchSummary.textContent = 'Yüksek geliştirici yoğunluklu başlık bulunamadı.';
+    }
+
+    data.highDensity.forEach((t) => {
+      el.searchHighList.appendChild(createHighDensityTopicCard(t));
+    });
+
+    // Aşağı Ok Kuralı: >=3 yüksek sonuçta gizli; 0-2 yüksek sonuçta varsayılan olarak kapalı!
+    if (data.showLowDensityToggle && data.lowDensity.length > 0) {
+      el.searchLowSection.classList.remove('hidden');
+      el.searchLowList.classList.add('hidden');
+      el.toggleLowDensityBtn.setAttribute('aria-expanded', 'false');
+      el.toggleLowDensityBtn.dataset.baseCount = String(data.lowDensity.length);
+      el.toggleLowDensityBtn.textContent = data.toggleLabel;
+
+      data.lowDensity.forEach((t) => {
+        const row = document.createElement('button');
+        row.type = 'button';
+        row.className = 'low-topic-item';
+        row.dataset.eksiTopicId = String(t.eksiTopicId);
+        row.dataset.density = 'low';
+        row.innerHTML = `
+          <div>
+            <div class="low-topic-title">${escapeHtml(t.title)}</div>
+            <div class="low-topic-sub">${escapeHtml(formatRatioSummary(t))} · ${t.entryCount} entry</div>
+          </div>
+          <span class="external-pill">Ekşi'de Aç ↗</span>
+        `;
+        // Düşük yoğunluklu başlık tıklaması: Okuyucu ASLA açılmaz, doğrudan senkron window.open!
+        row.addEventListener('click', () => {
+          openEksiPopup(t.eksiUrl);
+        });
+        el.searchLowList.appendChild(row);
+      });
+    } else {
+      el.searchLowSection.classList.add('hidden');
+      el.searchLowList.classList.add('hidden');
+      el.toggleLowDensityBtn.setAttribute('aria-expanded', 'false');
+      el.toggleLowDensityBtn.textContent = '';
+    }
+  }
+
+  el.toggleLowDensityBtn.addEventListener('click', () => {
+    const isHidden = el.searchLowList.classList.contains('hidden');
+    const count = el.toggleLowDensityBtn.dataset.baseCount || '0';
+    if (isHidden) {
+      el.searchLowList.classList.remove('hidden');
+      el.toggleLowDensityBtn.setAttribute('aria-expanded', 'true');
+      el.toggleLowDensityBtn.textContent = `Diğer türlerden ${count} başlığı gizle ⌃`;
+    } else {
+      el.searchLowList.classList.add('hidden');
+      el.toggleLowDensityBtn.setAttribute('aria-expanded', 'false');
+      el.toggleLowDensityBtn.textContent = `Diğer türlerden ${count} başlığı göster ⌄`;
+    }
+  });
+
+  el.searchInput.addEventListener('input', () => {
+    clearTimeout(dropdownTimer);
+    if (window.__SUZGEC_NO_DEBOUNCE) {
+      runDropdownSearch(el.searchInput.value);
+      return;
+    }
+    dropdownTimer = setTimeout(() => {
+      runDropdownSearch(el.searchInput.value);
+    }, 150);
+  });
+
+  el.searchForm.addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    clearTimeout(dropdownTimer);
+    runFullSearch(el.searchInput.value);
+  });
+
+  document.addEventListener('click', (ev) => {
+    if (!el.searchWrapper.contains(ev.target)) {
+      hideDropdown();
+    }
+  });
+
+  // ==================== SİTE İÇİ TEMİZ OKUYUCU & ÇOKLU FİLTRELER ====================
+  function syncFilterControlsUI() {
+    const chips = el.categoryChips.querySelectorAll('.cat-chip');
+    const selected = state.readerFilters.categories;
+    chips.forEach((chip) => {
+      const cat = chip.dataset.category;
+      if (cat === 'ALL') {
+        chip.classList.toggle('active', selected.size === 0);
+      } else {
+        chip.classList.toggle('active', selected.has(cat));
+      }
+    });
+
+    el.modeOrBtn.classList.toggle('active', state.readerFilters.mode === 'OR');
+    el.modeAndBtn.classList.toggle('active', state.readerFilters.mode === 'AND');
+    el.minScoreSlider.value = String(state.readerFilters.minScore);
+    el.minScoreValue.textContent = String(state.readerFilters.minScore);
+    el.showFadedCheckbox.checked = state.readerFilters.showFaded;
+  }
+
+  async function openReader(eksiTopicId) {
+    state.readerFilters.categories.clear();
+    state.readerFilters.mode = 'OR';
+    state.readerFilters.minScore = 1;
+    state.readerFilters.showFaded = false;
+    syncFilterControlsUI();
+    setView('reader');
+    await refreshReaderEntries(eksiTopicId);
+  }
+
+  async function refreshReaderEntries(topicIdOverride) {
+    const targetId = topicIdOverride || state.currentTopic?.eksiTopicId;
+    if (!targetId) return;
+
+    const cats = Array.from(state.readerFilters.categories).join(',');
+    const params = new URLSearchParams({
+      categories: cats,
+      mode: state.readerFilters.mode,
+      minScore: String(state.readerFilters.minScore),
+      includeFiltered: state.readerFilters.showFaded ? '1' : '0'
+    });
+
+    const res = await fetch(`/api/topics/${encodeURIComponent(targetId)}/entries?${params.toString()}`);
+    if (!res.ok) return;
+    const data = await res.json();
+
+    state.currentTopic = data.topic;
+    el.readerTopicTitle.textContent = data.topic.title;
+    el.readerTopicMeta.innerHTML = `
+      <span><strong>#${escapeHtml(data.topic.channel)}</strong></span>
+      <span>·</span>
+      <span>${escapeHtml(formatRatioSummary(data.topic))}</span>
+      <span>·</span>
+      <span>Toplam ${data.totalCount} entry</span>
+    `;
+
+    el.openTopicEksiBtn.dataset.eksiUrl = data.topic.eksiUrl;
+    el.readerStatsBar.textContent = `${data.totalCount} yorumdan ${data.matchedCount} tanesi aktif filtrelere uyuyor.`;
+
+    el.readerEntriesList.innerHTML = '';
+    if (data.entries.length === 0) {
+      el.readerEntriesList.innerHTML = `
+        <div class="empty-state">
+          Seçili filtrelere uyan yorum bulunamadı. Filtreyi gevşetebilir veya "Elenenleri soluk göster" seçeneğini açabilirsiniz.
+        </div>
+      `;
+      return;
+    }
+
+    data.entries.forEach((entry) => {
+      const article = document.createElement('article');
+      article.className = `entry-card${entry.isFilteredOut ? ' is-faded' : ''}`;
+      article.dataset.entryId = String(entry.entryId);
+
+      const p = entry.probabilities;
+      const catLabel = CATEGORY_LABELS[entry.category] || entry.category;
+      const entryUrl = entry.eksiEntryUrl || entry.permalink;
+
+      article.innerHTML = `
+        <div class="entry-head">
+          <div>
+            <span class="cat-badge ${escapeHtml(entry.category)}">${escapeHtml(catLabel)}</span>
+            ${entry.isFilteredOut ? '<span class="score-pill">Filtre dışı</span>' : ''}
+          </div>
+          <span class="score-pill">Katkı Puanı: ${entry.score}/10</span>
+        </div>
+        <div class="entry-content">${escapeHtml(entry.content)}</div>
+        <div class="entry-probs">
+          ${renderStackedBar(p)}
+          <div class="entry-probs-legend">
+            <span>Bilgi %${pct(p.bilgi)}</span>
+            <span>Mizah %${pct(p.mizah)}</span>
+            <span>İroni %${pct(p.ironi)}</span>
+            <span>Yakınma %${pct(p.yakinma)}</span>
+          </div>
+        </div>
+        <footer class="entry-footer">
+          <div class="entry-author-meta">
+            <span class="entry-author-name">@${escapeHtml(entry.author)}</span>
+            <span>${escapeHtml(entry.date)}</span>
+            <a href="${escapeHtml(entryUrl)}" class="entry-permalink">${escapeHtml(entryUrl)}</a>
+          </div>
+          <button type="button" class="btn-entry-action" data-entry-url="${escapeHtml(entryUrl)}">
+            Yoruma Git / İşlem Yap ↗
+          </button>
+        </footer>
+      `;
+
+      const permalinkEl = article.querySelector('.entry-permalink');
+      permalinkEl.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        openEksiPopup(entryUrl);
+      });
+
+      const actionBtn = article.querySelector('.btn-entry-action');
+      actionBtn.addEventListener('click', () => {
+        openEksiPopup(entryUrl);
+      });
+
+      el.readerEntriesList.appendChild(article);
+    });
+  }
+
+  // Okuyucu üst butonları ve filtre olayları
+  el.openTopicEksiBtn.addEventListener('click', () => {
+    const url = el.openTopicEksiBtn.dataset.eksiUrl || state.currentTopic?.eksiUrl;
+    openEksiPopup(url);
+  });
+
+  el.readerBackBtn.addEventListener('click', () => {
+    setView(state.previousListView || 'feed');
+  });
+
+  el.searchBackBtn.addEventListener('click', () => {
+    el.searchInput.value = '';
+    setView('feed');
+  });
+
+  el.brandHome.addEventListener('click', () => {
+    el.searchInput.value = '';
+    hideDropdown();
+    selectChannel('gundem');
+  });
+
+  el.syncChannelBtn.addEventListener('click', async () => {
+    el.syncChannelBtn.disabled = true;
+    const prevText = el.syncChannelBtn.textContent;
+    el.syncChannelBtn.textContent = 'Yenileniyor...';
+    try {
+      await fetch(`/api/sync/${encodeURIComponent(state.activeChannel)}`, { method: 'POST' });
+      await loadChannelTopics(state.activeChannel);
+    } finally {
+      el.syncChannelBtn.disabled = false;
+      el.syncChannelBtn.textContent = prevText;
+    }
+  });
+
+  el.categoryChips.addEventListener('click', (ev) => {
+    const chip = ev.target.closest('.cat-chip');
+    if (!chip) return;
+    const cat = chip.dataset.category;
+    if (cat === 'ALL') {
+      state.readerFilters.categories.clear();
+    } else {
+      if (state.readerFilters.categories.has(cat)) {
+        state.readerFilters.categories.delete(cat);
+      } else {
+        state.readerFilters.categories.add(cat);
+      }
+    }
+    syncFilterControlsUI();
+    refreshReaderEntries();
+  });
+
+  el.modeOrBtn.addEventListener('click', () => {
+    state.readerFilters.mode = 'OR';
+    syncFilterControlsUI();
+    refreshReaderEntries();
+  });
+
+  el.modeAndBtn.addEventListener('click', () => {
+    state.readerFilters.mode = 'AND';
+    syncFilterControlsUI();
+    refreshReaderEntries();
+  });
+
+  el.minScoreSlider.addEventListener('input', () => {
+    state.readerFilters.minScore = Number(el.minScoreSlider.value);
+    el.minScoreValue.textContent = String(state.readerFilters.minScore);
+    refreshReaderEntries();
+  });
+
+  el.showFadedCheckbox.addEventListener('change', () => {
+    state.readerFilters.showFaded = el.showFadedCheckbox.checked;
+    refreshReaderEntries();
+  });
+
+  // Test ve hata ayıklama kancası
+  const readyPromise = (async function init() {
+    await loadStatusAndChannels();
+    await loadChannelTopics('gundem');
+  })();
+
+  window.__suzgecApp = {
+    ready: readyPromise,
+    getState: () => state,
+    getPopup: () => eksiPopup,
+    openEksiPopup,
+    closeEksiPopup,
+    runDropdownSearch,
+    runFullSearch,
+    openReader
+  };
+})();

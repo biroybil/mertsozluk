@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Süzgeç AI — Ekşi Sözlük Niyet Odaklı Kürasyon ve Akıllı Okuyucu</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2315803d'/%3E%3Ctext x='16' y='22' font-family='Arial' font-size='18' font-weight='bold' text-anchor='middle' fill='white'%3ES%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <button id="brand-home" type="button" class="brand-btn" title="Ana akışa dön">
+        <span class="brand-mark">S</span>
+        <span class="brand-copy">
+          <strong>Süzgeç AI</strong>
+          <small>Niyet Odaklı Ekşi Kürasyonu</small>
+        </span>
+      </button>
+
+      <div class="search-wrapper" id="search-wrapper">
+        <form id="search-form" class="search-form" autocomplete="off" role="search">
+          <input
+            id="search-input"
+            type="search"
+            class="search-input"
+            placeholder="Başlık ara... (ör: mimari, kuantum, enflasyon, trafik, ai)"
+            aria-label="Başlık ara"
+          />
+          <button id="search-submit-btn" type="submit" class="search-submit-btn">Ara</button>
+        </form>
+        <div id="search-dropdown" class="search-dropdown hidden" role="listbox" aria-label="Anlık arama önerileri"></div>
+      </div>
+
+      <div class="topbar-actions">
+        <div id="classifier-badge" class="engine-badge" data-provider="loading" title="Aktif Sınıflandırma Karar Motoru">
+          <span class="engine-dot"></span>
+          <span id="classifier-badge-text">Motor: ...</span>
+        </div>
+        <button id="sync-channel-btn" type="button" class="btn btn-secondary">Kanalı Yenile</button>
+      </div>
+    </div>
+  </header>
+
+  <nav id="channel-nav" class="channel-bar" aria-label="Ekşi Kanalları">
+    <div id="channel-list" class="channel-list"></div>
+  </nav>
+
+  <main class="main-container">
+    <div id="popup-status-banner" class="popup-banner hidden" role="status">
+      <span>Ekşi Sözlük yüzen penceresi açık. Bu sayfaya tıkladığınızda otomatik kapanır.</span>
+      <button id="close-popup-now-btn" type="button" class="btn-inline">Şimdi Kapat</button>
+    </div>
+
+    <!-- GÖRÜNÜM 1: KANAL ANA AKIŞI (Yüksek Geliştirici Yoğunluklu Başlıklar) -->
+    <section id="feed-view" class="view-section">
+      <div class="section-header">
+        <div>
+          <h1 id="feed-title" class="section-title">#gündem</h1>
+          <p class="section-subtitle">
+            Yalnızca geliştirici / bilgilendirici yoğunluğu <strong>%50 ve üzeri</strong> olan başlıklar listelenir.
+          </p>
+        </div>
+        <span id="feed-count" class="count-pill">0 başlık</span>
+      </div>
+      <div id="feed-list" class="topic-grid"></div>
+    </section>
+
+    <!-- GÖRÜNÜM 2: TAM ARAMA SONUÇLARI EKRANI (Enter Tuşu) -->
+    <section id="search-view" class="view-section hidden">
+      <div class="section-header">
+        <div>
+          <button id="search-back-btn" type="button" class="btn-back">← Kanal Akışına Dön</button>
+          <h1 id="search-heading" class="section-title">Arama Sonuçları</h1>
+          <p id="search-summary" class="section-subtitle"></p>
+        </div>
+      </div>
+
+      <div id="search-high-list" class="topic-grid"></div>
+
+      <div id="search-low-section" class="low-density-section hidden">
+        <button
+          id="toggle-low-density-btn"
+          type="button"
+          class="low-toggle-btn"
+          aria-expanded="false"
+        ></button>
+        <div id="search-low-list" class="low-topic-list hidden"></div>
+      </div>
+    </section>
+
+    <!-- GÖRÜNÜM 3: SİTE İÇİ TEMİZ OKUYUCU (Yalnızca Yüksek Yoğunluklu Başlıklar İçin) -->
+    <section id="reader-view" class="view-section hidden">
+      <div class="reader-header-card">
+        <div class="reader-top-row">
+          <button id="reader-back-btn" type="button" class="btn-back">← Listeye Dön</button>
+          <button id="open-topic-eksi-btn" type="button" class="btn btn-eksi">
+            Başlığı Ekşi'de Aç ↗
+          </button>
+        </div>
+        <h1 id="reader-topic-title" class="reader-title"></h1>
+        <div id="reader-topic-meta" class="reader-topic-meta"></div>
+      </div>
+
+      <div class="reader-filters" aria-label="Yorum Filtreleri">
+        <div class="filter-group">
+          <span class="filter-label">Kategoriler:</span>
+          <div class="chip-row" id="category-chips">
+            <button type="button" class="cat-chip active" data-category="ALL">Tümü</button>
+            <button type="button" class="cat-chip" data-category="bilgi">Bilgi</button>
+            <button type="button" class="cat-chip" data-category="mizah">Mizah</button>
+            <button type="button" class="cat-chip" data-category="ironi">İroni</button>
+            <button type="button" class="cat-chip" data-category="yakinma">Yakınma</button>
+          </div>
+        </div>
+
+        <div class="filter-group">
+          <span class="filter-label">Bağlaç:</span>
+          <div class="mode-switch" role="group" aria-label="Kategori birleştirme modu">
+            <button type="button" id="mode-or-btn" class="mode-btn active" data-mode="OR">VEYA</button>
+            <button type="button" id="mode-and-btn" class="mode-btn" data-mode="AND">VE</button>
+          </div>
+        </div>
+
+        <div class="filter-group slider-group">
+          <label for="min-score-slider" class="filter-label">
+            Min. Katkı Puanı: <strong id="min-score-value">1</strong>/10
+          </label>
+          <input id="min-score-slider" type="range" min="1" max="10" step="1" value="1" />
+        </div>
+
+        <label class="faded-toggle">
+          <input id="show-faded-checkbox" type="checkbox" />
+          <span>Elenenleri soluk göster</span>
+        </label>
+      </div>
+
+      <div id="reader-stats-bar" class="reader-stats-bar"></div>
+      <div id="reader-entries-list" class="entries-list"></div>
+    </section>
+  </main>
+
+  <script src="./app.js"></script>
+</body>
+</html>

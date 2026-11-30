@@ -28,6 +28,7 @@ function createApp({ eksiBaseUrl = config.eksiBaseUrl, classifier = classifierSe
 
   // Statik Web Arayüzü (Faz 3: public/)
   const publicDir = path.join(__dirname, '..', 'public');
+  app.get('/favicon.ico', (_req, res) => res.status(204).end());
   app.use(express.static(publicDir));
 
   // Sistem & Karar Motoru Durumu
