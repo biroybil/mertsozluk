@@ -1,0 +1,702 @@
+const config = require('../config');
+const { getPool } = require('../db/pool');
+const { classifierService, VALID_CATEGORIES } = require('./classifier');
+const { parseChannelHtml, parseTopicHtml } = require('./htmlParser');
+const { isAllowedEksiUrl, parseTopicUrl } = require('../shared/selectors');
+const { slugifyTr } = require('../../mock-eksi/data');
+
+function formatTopicRow(row) {
+  const infoRatio = Number(row.info_ratio || 0);
+  const humorRatio = Number(row.humor_ratio || 0);
+  const ironyRatio = Number(row.irony_ratio || 0);
+  const complaintRatio = Number(row.complaint_ratio || 0);
+  const isHighDensity = infoRatio >= config.highDensityThreshold;
+
+  // Kanonik hedef URL her zaman aktif EKSI_BASE_URL veya kayıtlı source_url üzerinden sunulur
+  const canonicalUrl = `${config.eksiBaseUrl}/${row.slug}--${row.eksi_topic_id}`;
+
+  return {
+    id: Number(row.id),
+    eksiTopicId: Number(row.eksi_topic_id),
+    slug: row.slug,
+    title: row.title,
+    channel: row.channel,
+    sourceUrl: row.source_url || canonicalUrl,
+    eksiUrl: canonicalUrl,
+    entryCount: Number(row.entry_count || 0),
+    infoRatio,
+    humorRatio,
+    ironyRatio,
+    complaintRatio,
+    isHighDensity
+  };
+}
+
+function formatEntryRow(row) {
+  return {
+    id: Number(row.id),
+    entryId: Number(row.entry_id),
+    topicId: Number(row.topic_id),
+    author: row.author,
+    date: row.entry_date,
+    content: row.content,
+    permalink: row.permalink || `${config.eksiBaseUrl}/entry/${row.entry_id}`,
+    eksiEntryUrl: `${config.eksiBaseUrl}/entry/${row.entry_id}`,
+    category: row.category,
+    score: Number(row.score),
+    probabilities: {
+      bilgi: Number(row.prob_bilgi),
+      mizah: Number(row.prob_mizah),
+      ironi: Number(row.prob_ironi),
+      yakinma: Number(row.prob_yakinma)
+    },
+    provider: row.classifier_provider
+  };
+}
+
+/**
+ * Altındaki entry'lerin kategori oranlarından başlık ağırlığını matematiksel olarak hesaplar (Bölüm 3-A.5).
+ * Ayrı AI çağrısı yapılmaz.
+ */
+async function recalculateTopicRatios(pool, internalTopicId) {
+  const [rows] = await pool.query(
+    `SELECT
+       COUNT(*) AS total,
+       SUM(category = 'bilgi') AS bilgi_cnt,
+       SUM(category = 'mizah') AS mizah_cnt,
+       SUM(category = 'ironi') AS ironi_cnt,
+       SUM(category = 'yakinma') AS yakinma_cnt
+     FROM entries
+     WHERE topic_id = ?`,
+    [internalTopicId]
+  );
+
+  const stats = rows[0] || {};
+  const total = Number(stats.total || 0);
+
+  let infoRatio = 0;
+  let humorRatio = 0;
+  let ironyRatio = 0;
+  let complaintRatio = 0;
+
+  if (total > 0) {
+    infoRatio = Number((Number(stats.bilgi_cnt || 0) / total).toFixed(4));
+    humorRatio = Number((Number(stats.mizah_cnt || 0) / total).toFixed(4));
+    ironyRatio = Number((Number(stats.ironi_cnt || 0) / total).toFixed(4));
+    // Yuvarlama farkını son dilimde dengele
+    complaintRatio = Number(Math.max(0, 1 - (infoRatio + humorRatio + ironyRatio)).toFixed(4));
+  }
+
+  await pool.query(
+    `UPDATE topics
+     SET entry_count = ?,
+         info_ratio = ?,
+         humor_ratio = ?,
+         irony_ratio = ?,
+         complaint_ratio = ?
+     WHERE id = ?`,
+    [total, infoRatio, humorRatio, ironyRatio, complaintRatio, internalTopicId]
+  );
+
+  const [updated] = await pool.query(`SELECT * FROM topics WHERE id = ?`, [internalTopicId]);
+  return updated[0] ? formatTopicRow(updated[0]) : null;
+}
+
+/**
+ * Başlığı kaydeder, YALNIZCA MySQL önbelleğinde bulunmayan yeni entry'leri sınıflandırır ve oranları günceller.
+ */
+async function upsertTopicAndClassifyEntries({
+  topic,
+  entries,
+  channel = 'gundem',
+  classifier = classifierService
+}) {
+  const pool = getPool();
+  const cleanChannel = String(channel || 'gundem').toLowerCase().trim() || 'gundem';
+  const eksiTopicId = Number(topic.eksiTopicId);
+  const title = String(topic.title || '').trim();
+  const slug = String(topic.slug || slugifyTr(title)).trim();
+  const sourceUrl = String(topic.sourceUrl || `${config.eksiBaseUrl}/${slug}--${eksiTopicId}`).trim();
+
+  if (!Number.isInteger(eksiTopicId) || eksiTopicId <= 0 || !title) {
+    const err = new Error('Geçersiz başlık verisi (eksiTopicId ve title zorunludur).');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  await pool.query(
+    `INSERT INTO topics (eksi_topic_id, slug, title, channel, source_url)
+     VALUES (?, ?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE
+       slug = VALUES(slug),
+       title = VALUES(title),
+       source_url = VALUES(source_url)`,
+    [eksiTopicId, slug, title, cleanChannel, sourceUrl]
+  );
+
+  const [topicRows] = await pool.query(`SELECT * FROM topics WHERE eksi_topic_id = ?`, [eksiTopicId]);
+  const topicRow = topicRows[0];
+
+  await pool.query(
+    `INSERT IGNORE INTO topic_channels (topic_id, channel) VALUES (?, ?)`,
+    [topicRow.id, cleanChannel]
+  );
+
+  // Gelen entry listesini tekilleştir ve doğrula
+  const validEntriesMap = new Map();
+  for (const raw of entries || []) {
+    const entryId = Number(raw?.entryId);
+    const content = String(raw?.content || '').trim();
+    if (!Number.isInteger(entryId) || entryId <= 0 || !content) continue;
+    if (!validEntriesMap.has(entryId)) {
+      validEntriesMap.set(entryId, {
+        entryId,
+        author: String(raw.author || 'anonim').trim().slice(0, 128),
+        date: String(raw.date || '').trim().slice(0, 64),
+        content,
+        permalink: String(raw.permalink || `${config.eksiBaseUrl}/entry/${entryId}`).trim().slice(0, 512)
+      });
+    }
+  }
+
+  const uniqueIncoming = Array.from(validEntriesMap.values());
+  let cachedEntriesSkipped = 0;
+  let newEntriesClassified = 0;
+
+  if (uniqueIncoming.length > 0) {
+    const incomingIds = uniqueIncoming.map((e) => e.entryId);
+    const [existingRows] = await pool.query(
+      `SELECT entry_id FROM entries WHERE entry_id IN (?)`,
+      [incomingIds]
+    );
+    const existingSet = new Set(existingRows.map((r) => Number(r.entry_id)));
+
+    const uncachedEntries = uniqueIncoming.filter((e) => !existingSet.has(e.entryId));
+    cachedEntriesSkipped = uniqueIncoming.length - uncachedEntries.length;
+
+    // YALNIZCA önbellekte olmayan entry varsa AI karar motorunu çağır!
+    if (uncachedEntries.length > 0) {
+      const decisionsMap = await classifier.classifyEntries(title, uncachedEntries);
+
+      const values = uncachedEntries.map((entry) => {
+        const dec = decisionsMap.get(entry.entryId);
+        return [
+          entry.entryId,
+          topicRow.id,
+          entry.author,
+          entry.date,
+          entry.content,
+          entry.permalink,
+          dec.category,
+          dec.score,
+          dec.probabilities.bilgi,
+          dec.probabilities.mizah,
+          dec.probabilities.ironi,
+          dec.probabilities.yakinma,
+          dec.provider
+        ];
+      });
+
+      await pool.query(
+        `INSERT IGNORE INTO entries (
+           entry_id, topic_id, author, entry_date, content, permalink,
+           category, score, prob_bilgi, prob_mizah, prob_ironi, prob_yakinma, classifier_provider
+         ) VALUES ?`,
+        [values]
+      );
+
+      newEntriesClassified = uncachedEntries.length;
+    }
+  }
+
+  const updatedTopic = await recalculateTopicRatios(pool, topicRow.id);
+  return {
+    topic: updatedTopic,
+    newEntriesClassified,
+    cachedEntriesSkipped
+  };
+}
+
+/**
+ * POST /api/sync/:channel — Hedef Ekşi sunucusundan kanalı ve başlıklarını HTML olarak çekip senkronize eder.
+ */
+async function syncChannel(channelSlug, { baseUrl = config.eksiBaseUrl, classifier = classifierService } = {}) {
+  const slug = String(channelSlug || 'gundem').toLowerCase().trim();
+  const validChannel = config.channels.find((c) => c.slug === slug);
+  if (!validChannel) {
+    const err = new Error(`Geçersiz kanal: '${slug}'`);
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const cleanBase = String(baseUrl).replace(/\/+$/, '');
+  const channelPath = slug === 'gundem' ? '/basliklar/gundem' : `/basliklar/kanal/${encodeURIComponent(slug)}`;
+  const channelRes = await fetch(`${cleanBase}${channelPath}`);
+  if (!channelRes.ok) {
+    const err = new Error(`Kanal sayfası alınamadı (${channelRes.status}): ${cleanBase}${channelPath}`);
+    err.statusCode = 502;
+    throw err;
+  }
+
+  const channelHtml = await channelRes.text();
+  const discoveredTopics = parseChannelHtml(channelHtml, cleanBase);
+
+  let totalNewEntries = 0;
+  let totalCachedEntries = 0;
+  const syncedTopics = [];
+  const beforeStats = classifier.getStats();
+
+  for (const item of discoveredTopics) {
+    const topicUrl = `${cleanBase}/${encodeURIComponent(item.slug)}--${item.eksiTopicId}`;
+    const topicRes = await fetch(topicUrl);
+    if (!topicRes.ok) continue;
+
+    const topicHtml = await topicRes.text();
+    const parsed = parseTopicHtml(topicHtml, topicUrl, cleanBase);
+    const result = await upsertTopicAndClassifyEntries({
+      topic: parsed.topic,
+      entries: parsed.entries,
+      channel: slug,
+      classifier
+    });
+
+    totalNewEntries += result.newEntriesClassified;
+    totalCachedEntries += result.cachedEntriesSkipped;
+    syncedTopics.push(result.topic);
+  }
+
+  const afterStats = classifier.getStats();
+
+  return {
+    ok: true,
+    channel: slug,
+    topicsDiscovered: discoveredTopics.length,
+    topicsSynced: syncedTopics.length,
+    newEntriesClassified: totalNewEntries,
+    cachedEntriesSkipped: totalCachedEntries,
+    classifierBatchCallsUsed: afterStats.batchCalls - beforeStats.batchCalls,
+    topics: syncedTopics
+  };
+}
+
+/**
+ * POST /api/ingest — Pasif Chrome eklentisinden okunan DOM verisini doğrular ve kaydeder.
+ */
+async function ingestFromExtension(payload, { classifier = classifierService } = {}) {
+  if (!payload || typeof payload !== 'object') {
+    const err = new Error('Geçersiz ingest gövdesi.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const pageUrl = String(payload.url || '').trim();
+  if (!pageUrl || !isAllowedEksiUrl(pageUrl)) {
+    const err = new Error('Gizlilik filtresi: Bu URL kabul edilmiyor.');
+    err.statusCode = 403;
+    throw err;
+  }
+
+  const parsedUrl = parseTopicUrl(pageUrl);
+  const rawTopic = payload.topic || {};
+  const eksiTopicId = Number(rawTopic.eksiTopicId || parsedUrl?.eksiTopicId || 0);
+  const title = String(rawTopic.title || '').trim();
+  const slug = String(rawTopic.slug || parsedUrl?.slug || (title ? slugifyTr(title) : '')).trim();
+  const entries = Array.isArray(payload.entries) ? payload.entries : [];
+
+  if (!eksiTopicId || !title || entries.length === 0) {
+    const err = new Error('Ingest için geçerli eksiTopicId, title ve en az 1 entry zorunludur.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  let originBase = config.eksiBaseUrl;
+  try {
+    originBase = new URL(pageUrl).origin;
+  } catch {
+    // ignore
+  }
+
+  const channel = String(payload.channel || 'gundem').toLowerCase().trim() || 'gundem';
+  const result = await upsertTopicAndClassifyEntries({
+    topic: {
+      eksiTopicId,
+      slug,
+      title,
+      sourceUrl: `${originBase}/${slug}--${eksiTopicId}`
+    },
+    entries,
+    channel,
+    classifier
+  });
+
+  return {
+    ok: true,
+    ...result
+  };
+}
+
+/**
+ * GET /api/topics?channel=...&minInfoRatio=0.5
+ */
+async function listTopics({ channel = 'gundem', minInfoRatio = config.highDensityThreshold } = {}) {
+  const pool = getPool();
+  const slug = String(channel || 'gundem').toLowerCase().trim();
+  const minRatio = Number.isFinite(Number(minInfoRatio)) ? Number(minInfoRatio) : config.highDensityThreshold;
+
+  let query;
+  let params;
+
+  if (slug === 'all') {
+    query = `
+      SELECT t.*
+      FROM topics t
+      WHERE t.entry_count > 0 AND t.info_ratio >= ?
+      ORDER BY t.info_ratio DESC, t.entry_count DESC, t.eksi_topic_id ASC
+    `;
+    params = [minRatio];
+  } else {
+    query = `
+      SELECT DISTINCT t.*
+      FROM topics t
+      LEFT JOIN topic_channels tc ON tc.topic_id = t.id
+      WHERE t.entry_count > 0
+        AND (t.channel = ? OR tc.channel = ?)
+        AND t.info_ratio >= ?
+      ORDER BY t.info_ratio DESC, t.entry_count DESC, t.eksi_topic_id ASC
+    `;
+    params = [slug, slug, minRatio];
+  }
+
+  const [rows] = await pool.query(query, params);
+  return rows.map(formatTopicRow);
+}
+
+/**
+ * GET /api/topics/:id/entries?categories=...&mode=OR|AND&minScore=...&includeFiltered=...
+ */
+async function getTopicEntries(
+  topicIdentifier,
+  { categories = '', mode = 'OR', minScore = 1, includeFiltered = false } = {}
+) {
+  const pool = getPool();
+  const numericId = Number(topicIdentifier);
+  if (!Number.isInteger(numericId) || numericId <= 0) {
+    const err = new Error('Geçersiz başlık kimliği.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const [topicRows] = await pool.query(
+    `SELECT * FROM topics WHERE id = ? OR eksi_topic_id = ? ORDER BY (eksi_topic_id = ?) DESC LIMIT 1`,
+    [numericId, numericId, numericId]
+  );
+
+  if (!topicRows[0]) {
+    const err = new Error('Başlık bulunamadı.');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const topic = formatTopicRow(topicRows[0]);
+  const [allEntryRows] = await pool.query(
+    `SELECT * FROM entries WHERE topic_id = ? ORDER BY score DESC, entry_id ASC`,
+    [topic.id]
+  );
+
+  const selectedCats = String(categories || '')
+    .split(',')
+    .map((c) => c.trim().toLowerCase())
+    .filter((c) => VALID_CATEGORIES.includes(c));
+
+  const filterMode = String(mode || 'OR').toUpperCase() === 'AND' ? 'AND' : 'OR';
+  const scoreFloor = Math.max(1, Math.min(10, Number(minScore) || 1));
+
+  const formattedAll = allEntryRows.map((row) => {
+    const entry = formatEntryRow(row);
+    const passesScore = entry.score >= scoreFloor;
+
+    let passesCategory = true;
+    if (selectedCats.length === 1) {
+      passesCategory = entry.category === selectedCats[0];
+    } else if (selectedCats.length > 1) {
+      if (filterMode === 'OR') {
+        passesCategory = selectedCats.includes(entry.category);
+      } else {
+        // VE (AND) modu: Seçilen her kategoride anlamlı olasılık (>= 0.15) ve baskın kategorinin seçilenler içinde olması
+        passesCategory =
+          selectedCats.includes(entry.category) &&
+          selectedCats.every((cat) => entry.probabilities[cat] >= 0.15);
+      }
+    }
+
+    const matched = passesScore && passesCategory;
+    return {
+      ...entry,
+      matched,
+      isFilteredOut: !matched
+    };
+  });
+
+  const matchedEntries = formattedAll.filter((e) => e.matched);
+
+  return {
+    topic,
+    filters: {
+      categories: selectedCats,
+      mode: filterMode,
+      minScore: scoreFloor,
+      includeFiltered: Boolean(includeFiltered)
+    },
+    totalCount: formattedAll.length,
+    matchedCount: matchedEntries.length,
+    entries: includeFiltered ? formattedAll : matchedEntries
+  };
+}
+
+/**
+ * Türkçe küçük harf dönüşümü (İ -> i, I -> ı uyumlu)
+ */
+function toLowerTr(str) {
+  return String(str || '').toLocaleLowerCase('tr-TR');
+}
+
+/**
+ * GET /api/search?q=...&mode=dropdown|full
+ * MySQL FULLTEXT (MATCH(title) AGAINST(? IN BOOLEAN MODE)) + Türkçe kısa kelime/ek LIKE hibrit araması (#5)
+ * ve Bölüm 3-C kesin arama eşiği kuralları.
+ */
+async function searchTopics({ q = '', mode = 'full' } = {}) {
+  const pool = getPool();
+  const searchMode = String(mode || 'full').toLowerCase() === 'dropdown' ? 'dropdown' : 'full';
+  const cleaned = String(q || '')
+    .replace(/[+\-><()~*"@]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!cleaned) {
+    return {
+      query: '',
+      mode: searchMode,
+      layout: 'empty',
+      highDensity: [],
+      lowDensity: [],
+      highDensityCount: 0,
+      lowDensityCount: 0,
+      showLowDensityToggle: false,
+      lowDensityCollapsedByDefault: true,
+      toggleLabel: null,
+      dividerLabel: null,
+      emptyHighNotice: null
+    };
+  }
+
+  const tokens = toLowerTr(cleaned).split(' ').filter(Boolean);
+  const mergedById = new Map();
+
+  // 1) Birincil Arama: MySQL FULLTEXT IN BOOLEAN MODE
+  const ftTokens = tokens.filter((t) => t.length >= 2).map((t) => `+${t}*`);
+  if (ftTokens.length > 0) {
+    const booleanExpr = ftTokens.join(' ');
+    const [ftRows] = await pool.query(
+      `SELECT *, MATCH(title) AGAINST(? IN BOOLEAN MODE) AS relevance
+       FROM topics
+       WHERE entry_count > 0
+         AND MATCH(title) AGAINST(? IN BOOLEAN MODE)
+       ORDER BY info_ratio DESC, relevance DESC, entry_count DESC`,
+      [booleanExpr, booleanExpr]
+    );
+    for (const row of ftRows) {
+      mergedById.set(Number(row.id), row);
+    }
+  }
+
+  // 2) Hibrit Yedek (#5): 2 harfli kelimeler ("ai", "js", "ev") veya Türkçe ek yedeği için LIKE tamamlayıcısı
+  const likeClauses = tokens.map(() => `title LIKE ?`);
+  const likeParams = tokens.map((t) => `%${t}%`);
+  const [likeRows] = await pool.query(
+    `SELECT *
+     FROM topics
+     WHERE entry_count > 0 AND (${likeClauses.join(' AND ')})
+     ORDER BY info_ratio DESC, entry_count DESC`,
+    likeParams
+  );
+
+  for (const row of likeRows) {
+    const id = Number(row.id);
+    if (mergedById.has(id)) continue;
+
+    // 2 harfli kısa kelimelerde ("ai" -> "faiz" yanlış eşleşmesini önlemek için) kelime başı sınırı uygula
+    const titleWords = toLowerTr(row.title).split(/\s+/);
+    const shortTokensValid = tokens.every((tok) => {
+      if (tok.length <= 2) {
+        return titleWords.some((w) => w === tok || w.startsWith(tok));
+      }
+      return true;
+    });
+
+    if (shortTokensValid) {
+      mergedById.set(id, row);
+    }
+  }
+
+  const allMatched = Array.from(mergedById.values())
+    .map(formatTopicRow)
+    .sort((a, b) => b.infoRatio - a.infoRatio || b.entryCount - a.entryCount || a.eksiTopicId - b.eksiTopicId);
+
+  const highMatches = allMatched.filter((t) => t.isHighDensity);
+  const lowMatches = allMatched.filter((t) => !t.isHighDensity);
+
+  // ==================== MOD 1: DROPDOWN (Yazarken Anlık Öneri — Maks 6 Sonuç) ====================
+  if (searchMode === 'dropdown') {
+    if (highMatches.length >= 2) {
+      return {
+        query: cleaned,
+        mode: 'dropdown',
+        layout: 'high_only',
+        highDensity: highMatches.slice(0, 6),
+        lowDensity: [],
+        highDensityCount: highMatches.length,
+        lowDensityCount: 0,
+        showLowDensityToggle: false,
+        lowDensityCollapsedByDefault: false,
+        toggleLabel: null,
+        dividerLabel: null,
+        emptyHighNotice: null
+      };
+    }
+
+    if (highMatches.length === 1) {
+      const lowSlice = lowMatches.slice(0, 4);
+      return {
+        query: cleaned,
+        mode: 'dropdown',
+        layout: 'single_high_with_others',
+        highDensity: highMatches.slice(0, 1),
+        lowDensity: lowSlice,
+        highDensityCount: 1,
+        lowDensityCount: lowSlice.length,
+        showLowDensityToggle: false,
+        lowDensityCollapsedByDefault: false,
+        toggleLabel: null,
+        dividerLabel: lowSlice.length > 0 ? 'Diğer türlerden ilgili başlıklar' : null,
+        emptyHighNotice: null
+      };
+    }
+
+    // highMatches.length === 0
+    const fallbackLow = lowMatches.slice(0, 6);
+    return {
+      query: cleaned,
+      mode: 'dropdown',
+      layout: 'fallback_low_only',
+      highDensity: [],
+      lowDensity: fallbackLow,
+      highDensityCount: 0,
+      lowDensityCount: fallbackLow.length,
+      showLowDensityToggle: false,
+      lowDensityCollapsedByDefault: false,
+      toggleLabel: null,
+      dividerLabel: null,
+      emptyHighNotice: 'Geliştirici yoğunluklu başlık bulunamadı, genel başlıklar gösteriliyor'
+    };
+  }
+
+  // ==================== MOD 2: FULL (`Enter` Tuşu Tam Arama Sonuçları Ekranı) ====================
+  if (highMatches.length >= 3) {
+    // 3 veya daha fazla (> 2) yüksek yoğunluklu sonuç varsa: düşük yoğunluklular HİÇ gösterilmez!
+    return {
+      query: cleaned,
+      mode: 'full',
+      layout: 'full_high_only',
+      highDensity: highMatches,
+      lowDensity: [],
+      highDensityCount: highMatches.length,
+      lowDensityCount: 0,
+      showLowDensityToggle: false,
+      lowDensityCollapsedByDefault: true,
+      toggleLabel: null,
+      dividerLabel: null,
+      emptyHighNotice: null
+    };
+  }
+
+  // 0, 1 veya 2 yüksek yoğunluklu sonuç varsa: varsayılan kapalı aşağı ok düğmesiyle düşük yoğunluklular sunulur
+  const hasLow = lowMatches.length > 0;
+  return {
+    query: cleaned,
+    mode: 'full',
+    layout: 'full_with_collapsible_others',
+    highDensity: highMatches,
+    lowDensity: lowMatches,
+    highDensityCount: highMatches.length,
+    lowDensityCount: lowMatches.length,
+    showLowDensityToggle: hasLow,
+    lowDensityCollapsedByDefault: true,
+    toggleLabel: hasLow ? `Diğer türlerden ${lowMatches.length} başlığı göster ⌄` : null,
+    dividerLabel: null,
+    emptyHighNotice: null
+  };
+}
+
+/**
+ * POST /api/topics/lookup — Eklentinin sol sütun rozetleri için alan adından bağımsız toplu oran sorgusu (#11)
+ */
+async function lookupTopics({ topicIds = [], urls = [] } = {}) {
+  const pool = getPool();
+  const idSet = new Set();
+
+  if (Array.isArray(topicIds)) {
+    for (const rawId of topicIds) {
+      const n = Number(rawId);
+      if (Number.isInteger(n) && n > 0) idSet.add(n);
+    }
+  }
+
+  if (Array.isArray(urls)) {
+    for (const u of urls) {
+      const parsed = parseTopicUrl(String(u || ''));
+      if (parsed?.eksiTopicId) idSet.add(parsed.eksiTopicId);
+    }
+  }
+
+  const ids = Array.from(idSet);
+  if (ids.length === 0) {
+    return { results: {} };
+  }
+
+  const [rows] = await pool.query(
+    `SELECT * FROM topics WHERE eksi_topic_id IN (?) AND entry_count > 0`,
+    [ids]
+  );
+
+  const results = {};
+  for (const row of rows) {
+    const formatted = formatTopicRow(row);
+    results[String(formatted.eksiTopicId)] = {
+      eksiTopicId: formatted.eksiTopicId,
+      slug: formatted.slug,
+      title: formatted.title,
+      entryCount: formatted.entryCount,
+      infoRatio: formatted.infoRatio,
+      humorRatio: formatted.humorRatio,
+      ironyRatio: formatted.ironyRatio,
+      complaintRatio: formatted.complaintRatio,
+      isHighDensity: formatted.isHighDensity
+    };
+  }
+
+  return { results };
+}
+
+module.exports = {
+  formatTopicRow,
+  formatEntryRow,
+  recalculateTopicRatios,
+  upsertTopicAndClassifyEntries,
+  syncChannel,
+  ingestFromExtension,
+  listTopics,
+  getTopicEntries,
+  searchTopics,
+  lookupTopics
+};
