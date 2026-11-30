@@ -5,9 +5,9 @@ const { closePool } = require('../server/db/pool');
 
 async function main() {
   const mockInstance = await startMockEksiServer(config.mockEksiPort);
+  config.mockEksiBaseUrl = `http://localhost:${mockInstance.port}`;
   const apiInstance = await startServer({
     port: config.port,
-    eksiBaseUrl: `http://localhost:${mockInstance.port}`,
     autoSeedIfEmpty: true
   });
 
