@@ -1,0 +1,36 @@
+{
+  "manifest_version": 3,
+  "name": "Süzgeç AI — Pasif Ekşi Sözlük Kürasyon Köprüsü",
+  "version": "1.0.0",
+  "description": "Ekşi Sözlük sayfalarına sıfır arka plan isteği atarak açık DOM verisini Süzgeç AI karar motoruna iletir ve sol sütunda canlı Bilgi oranı rozeti gösterir.",
+  "permissions": [
+    "storage"
+  ],
+  "host_permissions": [
+    "http://localhost:3000/*",
+    "http://127.0.0.1:3000/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Süzgeç AI Durumu",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://eksisozluk.com/*",
+        "http://localhost:4000/*"
+      ],
+      "css": [
+        "styles.css"
+      ],
+      "js": [
+        "selectors.js",
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
+}

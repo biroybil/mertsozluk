@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <title>Süzgeç AI</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      width: 290px;
+      padding: 15px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: #f8fafc;
+      color: #1e293b;
+    }
+    .head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 12px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 800;
+      font-size: 15px;
+    }
+    .mark {
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      background: #15803d;
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+    }
+    .card {
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 9px;
+      padding: 11px 12px;
+      margin-bottom: 10px;
+    }
+    .row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .label {
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .sub {
+      font-size: 11px;
+      color: #64748b;
+      margin-top: 4px;
+      line-height: 1.4;
+    }
+    .status-dot {
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      display: inline-block;
+      margin-right: 6px;
+      background: #94a3b8;
+    }
+    .status-dot.online { background: #16a34a; }
+    .status-dot.offline { background: #dc2626; }
+    .btn {
+      width: 100%;
+      border: none;
+      border-radius: 8px;
+      padding: 9px 12px;
+      background: #15803d;
+      color: #fff;
+      font-weight: 600;
+      font-size: 12.5px;
+      cursor: pointer;
+    }
+    .btn:hover { background: #166534; }
+  </style>
+</head>
+<body>
+  <div class="head">
+    <div class="brand">
+      <span class="mark">S</span>
+      <span>Süzgeç AI Köprüsü</span>
+    </div>
+  </div>
+
+  <div class="card">
+    <label class="row" style="cursor:pointer;">
+      <span class="label">Pasif Besleme & Rozetler</span>
+      <input id="toggle-enabled" type="checkbox" checked />
+    </label>
+    <div class="sub">
+      Ekşi Sözlük'e sıfır arka plan isteği atar; yalnızca açık sayfadaki DOM'u okur.
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="label">
+      <span id="conn-dot" class="status-dot"></span>
+      <span id="conn-text">Sunucu kontrol ediliyor...</span>
+    </div>
+    <div id="engine-info" class="sub">http://localhost:3000</div>
+  </div>
+
+  <button id="open-reader-btn" type="button" class="btn">
+    Süzgeç AI Web Okuyucuyu Aç ↗
+  </button>
+
+  <script src="./popup.js"></script>
+</body>
+</html>
