@@ -255,4 +255,58 @@ describe('FAZ 5 — Kullanıcı Kabul Testi (E2E UAT): Tam Yaşam Döngüsü Do�
       (err) => err.code === 'AI_RATE_CAP_REACHED' && err.statusCode === 429
     );
   });
+
+  it('UAT-5: Gerçek eksisozluk.com çoklu .topic-item kanal akışını tek toplu SUZGEC_INGEST_BATCH ile birbirine karıştırmadan beslemeli', async () => {
+    const streamHtml = `
+      <!DOCTYPE html><html lang="tr"><body>
+        <aside id="partial-index">
+          <ul class="topic-list">
+            <li><a href="/linux-cekirdek-modulu-derleme-rehberi--92001">linux çekirdek modülü derleme rehberi</a></li>
+            <li><a href="/postgresql-index-bakimi-ve-vacuum--92002">postgresql index bakımı ve vacuum</a></li>
+          </ul>
+        </aside>
+        <div id="topic">
+          <div class="topic-item">
+            <h1 id="title" data-id="92001" data-title="linux çekirdek modülü derleme rehberi">
+              <a href="/linux-cekirdek-modulu-derleme-rehberi--92001"><span>linux çekirdek modülü derleme rehberi</span></a>
+            </h1>
+            <ul id="entry-item-list">
+              <li data-id="990101">
+                <div class="content">Makefile içinde KDIR=/lib/modules/$(uname -r)/build tanımı ile modül teknik olarak derlenir ve insmod ile test edilir.</div>
+                <footer><a class="entry-author">kerneldev</a><a class="entry-date" href="/entry/990101">30.11.2026</a></footer>
+              </li>
+            </ul>
+          </div>
+          <div class="topic-item">
+            <h1 id="title" data-id="92002" data-title="postgresql index bakimi ve vacuum">
+              <a href="/postgresql-index-bakimi-ve-vacuum--92002"><span>postgresql index bakimi ve vacuum</span></a>
+            </h1>
+            <ul id="entry-item-list">
+              <li data-id="990201">
+                <div class="content">B-tree indeks şişmesini önlemek için autovacuum_vacuum_scale_factor parametresi büyük tablolarda 0.02 seviyesine çekilmelidir.</div>
+                <footer><a class="entry-author">dbadmin</a><a class="entry-date" href="/entry/990201">30.11.2026</a></footer>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </body></html>`;
+
+    const streamUrl = 'https://eksisozluk.com/basliklar/kanal/teknoloji';
+    const streamDom = new JSDOM(streamHtml, { url: streamUrl });
+    streamDom.window.SuzgecSelectors = extSelectors;
+
+    await extContent.runPassiveCycle(streamDom.window.document, streamUrl);
+
+    const badges = streamDom.window.document.querySelectorAll('.suzgec-ratio-badge');
+    assert.equal(badges.length, 2, 'Her iki kanal akışı başlığı da beslenip sol menüde rozetlenmeli');
+
+    const t1 = await (await fetch(`${apiUrl}/api/topics/92001/entries`)).json();
+    const t2 = await (await fetch(`${apiUrl}/api/topics/92002/entries`)).json();
+    assert.equal(t1.topic.channel, 'teknoloji');
+    assert.equal(t1.totalCount, 1);
+    assert.equal(t2.topic.channel, 'teknoloji');
+    assert.equal(t2.totalCount, 1);
+
+    streamDom.window.close();
+  });
 });

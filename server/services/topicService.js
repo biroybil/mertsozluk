@@ -17,6 +17,33 @@ function isLocalLoopbackUrl(urlStr) {
   }
 }
 
+function normalizeChannelSlug(rawSlug) {
+  const s = String(rawSlug || '')
+    .toLocaleLowerCase('tr-TR')
+    .replace(/ğ/g, 'g')
+    .replace(/ü/g, 'u')
+    .replace(/ş/g, 's')
+    .replace(/ı/g, 'i')
+    .replace(/ö/g, 'o')
+    .replace(/ç/g, 'c')
+    .replace(/[^a-z0-9-]/g, '')
+    .trim();
+
+  const valid = config.channels.find((c) => c.slug === s);
+  return valid ? valid.slug : 'gundem';
+}
+
+function buildSourceFilterSql(tableAlias = 't', baseUrl = config.eksiBaseUrl) {
+  const prefix = tableAlias ? `${tableAlias}.` : '';
+  if (!isLocalLoopbackUrl(baseUrl)) {
+    return ` AND (${prefix}source_url NOT LIKE 'http://localhost:%' AND ${prefix}source_url NOT LIKE 'http://127.0.0.1:%')`;
+  }
+  if (!config.isTestEnv) {
+    return ` AND (${prefix}source_url LIKE 'http://localhost:%' OR ${prefix}source_url LIKE 'http://127.0.0.1:%')`;
+  }
+  return '';
+}
+
 function formatTopicRow(row) {
   const infoRatio = Number(row.info_ratio || 0);
   const humorRatio = Number(row.humor_ratio || 0);
@@ -373,12 +400,169 @@ async function ingestFromExtension(payload, { classifier = classifierService } =
 }
 
 /**
+ * POST /api/ingest-batch — Gerçek Ekşi kanal/gündem akış sayfasındaki (.topic-item) çoklu başlıkları
+ * TEK BİR toplu Gemini çağrısıyla (1 RPM) sınıflandırıp kaydeder.
+ */
+async function ingestBatchFromExtension(payload, { classifier = classifierService } = {}) {
+  if (!payload || typeof payload !== 'object') {
+    const err = new Error('Geçersiz ingest-batch gövdesi.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const pageUrl = String(payload.url || '').trim();
+  if (!pageUrl || !isAllowedEksiUrl(pageUrl)) {
+    const err = new Error('Gizlilik filtresi: Bu URL kabul edilmiyor.');
+    err.statusCode = 403;
+    throw err;
+  }
+
+  const rawList = Array.isArray(payload.items)
+    ? payload.items
+    : Array.isArray(payload.topics)
+      ? payload.topics
+      : [];
+  const rawItems = rawList.slice(0, 8);
+  if (rawItems.length === 0) {
+    return { ok: true, topicsProcessed: 0, newEntriesClassified: 0 };
+  }
+
+  let originBase = config.eksiBaseUrl;
+  try {
+    originBase = new URL(pageUrl).origin;
+  } catch {
+    // ignore
+  }
+
+  const primaryChannel = normalizeChannelSlug(payload.channel || 'gundem');
+  const pool = getPool();
+  const preparedTopics = [];
+  const candidateEntries = [];
+
+  for (const item of rawItems) {
+    const eksiTopicId = Number(item?.topic?.eksiTopicId || 0);
+    const title = String(item?.topic?.title || '').trim();
+    const slug = String(item?.topic?.slug || (title ? slugifyTr(title) : '')).trim();
+    if (!eksiTopicId || !title) continue;
+
+    const sourceUrl = `${originBase}/${slug}--${eksiTopicId}`;
+    await pool.query(
+      `INSERT INTO topics (eksi_topic_id, slug, title, channel, source_url)
+       VALUES (?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         slug = VALUES(slug),
+         title = VALUES(title),
+         source_url = VALUES(source_url)`,
+      [eksiTopicId, slug, title, primaryChannel, sourceUrl]
+    );
+
+    const [tRows] = await pool.query(`SELECT * FROM topics WHERE eksi_topic_id = ?`, [eksiTopicId]);
+    const topicRow = tRows[0];
+    if (!topicRow) continue;
+
+    const itemChannels = new Set([primaryChannel]);
+    if (Array.isArray(item.channels)) {
+      item.channels.forEach((ch) => itemChannels.add(normalizeChannelSlug(ch)));
+    }
+    for (const chSlug of itemChannels) {
+      await pool.query(
+        `INSERT IGNORE INTO topic_channels (topic_id, channel) VALUES (?, ?)`,
+        [topicRow.id, chSlug]
+      );
+    }
+
+    preparedTopics.push(topicRow);
+
+    for (const rawEntry of (item.entries || []).slice(0, 10)) {
+      if (candidateEntries.length >= config.safety.maxIngestEntries) break;
+      const entryId = Number(rawEntry?.entryId);
+      const content = String(rawEntry?.content || '').trim();
+      if (!Number.isInteger(entryId) || entryId <= 0 || !content) continue;
+      candidateEntries.push({
+        entryId,
+        internalTopicId: topicRow.id,
+        topicTitle: title,
+        author: String(rawEntry.author || 'anonim').trim().slice(0, 128),
+        date: String(rawEntry.date || '').trim().slice(0, 64),
+        content,
+        permalink: String(rawEntry.permalink || `${originBase}/entry/${entryId}`).trim().slice(0, 512)
+      });
+    }
+  }
+
+  let newEntriesClassified = 0;
+  if (candidateEntries.length > 0) {
+    const uniqueByEntryId = new Map();
+    for (const ce of candidateEntries) {
+      if (!uniqueByEntryId.has(ce.entryId)) uniqueByEntryId.set(ce.entryId, ce);
+    }
+    const allIncoming = Array.from(uniqueByEntryId.values());
+    const [existingRows] = await pool.query(
+      `SELECT entry_id FROM entries WHERE entry_id IN (?)`,
+      [allIncoming.map((e) => e.entryId)]
+    );
+    const existingSet = new Set(existingRows.map((r) => Number(r.entry_id)));
+    const uncached = allIncoming.filter((e) => !existingSet.has(e.entryId));
+
+    if (uncached.length > 0) {
+      // Tüm başlıklardaki yeni entry'ler TEK BİR AI batch isteğinde sınıflandırılır!
+      const decisionsMap = await classifier.classifyEntries(uncached[0].topicTitle, uncached);
+      const values = uncached.map((entry) => {
+        const dec = decisionsMap.get(entry.entryId);
+        return [
+          entry.entryId,
+          entry.internalTopicId,
+          entry.author,
+          entry.date,
+          entry.content,
+          entry.permalink,
+          dec.category,
+          dec.score,
+          dec.probabilities.bilgi,
+          dec.probabilities.mizah,
+          dec.probabilities.ironi,
+          dec.probabilities.yakinma,
+          dec.provider
+        ];
+      });
+
+      await pool.query(
+        `INSERT IGNORE INTO entries (
+           entry_id, topic_id, author, entry_date, content, permalink,
+           category, score, prob_bilgi, prob_mizah, prob_ironi, prob_yakinma, classifier_provider
+         ) VALUES ?`,
+        [values]
+      );
+      newEntriesClassified = uncached.length;
+    }
+  }
+
+  const updatedTopics = [];
+  for (const tRow of preparedTopics) {
+    const updated = await recalculateTopicRatios(pool, tRow.id);
+    if (updated) updatedTopics.push(updated);
+  }
+
+  return {
+    ok: true,
+    topicsProcessed: updatedTopics.length,
+    newEntriesClassified,
+    topics: updatedTopics
+  };
+}
+
+/**
  * GET /api/topics?channel=...&minInfoRatio=0.5
  */
-async function listTopics({ channel = 'gundem', minInfoRatio = config.highDensityThreshold } = {}) {
+async function listTopics({
+  channel = 'gundem',
+  minInfoRatio = config.highDensityThreshold,
+  baseUrl = config.eksiBaseUrl
+} = {}) {
   const pool = getPool();
   const slug = String(channel || 'gundem').toLowerCase().trim();
   const minRatio = Number.isFinite(Number(minInfoRatio)) ? Number(minInfoRatio) : config.highDensityThreshold;
+  const sourceClause = buildSourceFilterSql('t', baseUrl);
 
   let query;
   let params;
@@ -387,7 +571,7 @@ async function listTopics({ channel = 'gundem', minInfoRatio = config.highDensit
     query = `
       SELECT t.*
       FROM topics t
-      WHERE t.entry_count > 0 AND t.info_ratio >= ?
+      WHERE t.entry_count > 0 AND t.info_ratio >= ?${sourceClause}
       ORDER BY t.info_ratio DESC, t.entry_count DESC, t.eksi_topic_id ASC
     `;
     params = [minRatio];
@@ -398,7 +582,7 @@ async function listTopics({ channel = 'gundem', minInfoRatio = config.highDensit
       LEFT JOIN topic_channels tc ON tc.topic_id = t.id
       WHERE t.entry_count > 0
         AND (t.channel = ? OR tc.channel = ?)
-        AND t.info_ratio >= ?
+        AND t.info_ratio >= ?${sourceClause}
       ORDER BY t.info_ratio DESC, t.entry_count DESC, t.eksi_topic_id ASC
     `;
     params = [slug, slug, minRatio];
@@ -502,9 +686,10 @@ function toLowerTr(str) {
  * MySQL FULLTEXT (MATCH(title) AGAINST(? IN BOOLEAN MODE)) + Türkçe kısa kelime/ek LIKE hibrit araması (#5)
  * ve Bölüm 3-C kesin arama eşiği kuralları.
  */
-async function searchTopics({ q = '', mode = 'full' } = {}) {
+async function searchTopics({ q = '', mode = 'full', baseUrl = config.eksiBaseUrl } = {}) {
   const pool = getPool();
   const searchMode = String(mode || 'full').toLowerCase() === 'dropdown' ? 'dropdown' : 'full';
+  const sourceClause = buildSourceFilterSql('', baseUrl);
   const cleaned = String(q || '')
     .replace(/[+\-><()~*"@]/g, ' ')
     .replace(/\s+/g, ' ')
@@ -538,7 +723,7 @@ async function searchTopics({ q = '', mode = 'full' } = {}) {
       `SELECT *, MATCH(title) AGAINST(? IN BOOLEAN MODE) AS relevance
        FROM topics
        WHERE entry_count > 0
-         AND MATCH(title) AGAINST(? IN BOOLEAN MODE)
+         AND MATCH(title) AGAINST(? IN BOOLEAN MODE)${sourceClause}
        ORDER BY info_ratio DESC, relevance DESC, entry_count DESC`,
       [booleanExpr, booleanExpr]
     );
@@ -553,7 +738,7 @@ async function searchTopics({ q = '', mode = 'full' } = {}) {
   const [likeRows] = await pool.query(
     `SELECT *
      FROM topics
-     WHERE entry_count > 0 AND (${likeClauses.join(' AND ')})
+     WHERE entry_count > 0 AND (${likeClauses.join(' AND ')})${sourceClause}
      ORDER BY info_ratio DESC, entry_count DESC`,
     likeParams
   );
@@ -827,6 +1012,7 @@ module.exports = {
   upsertTopicAndClassifyEntries,
   syncChannel,
   ingestFromExtension,
+  ingestBatchFromExtension,
   listTopics,
   getTopicEntries,
   searchTopics,

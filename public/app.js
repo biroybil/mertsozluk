@@ -166,9 +166,29 @@
     updatePopupBanner();
   }
 
+  function isMockSourceActive() {
+    const base = String(state.eksiBaseUrl || '').toLowerCase();
+    return !base || base.includes('localhost:4000') || base.includes('127.0.0.1:4000');
+  }
+
+  function buildRealChannelUrl(channelSlug) {
+    const base = String(state.eksiBaseUrl || 'https://eksisozluk.com').replace(/\/+$/, '');
+    if (!channelSlug || channelSlug === 'gundem') {
+      return `${base}/basliklar/gundem`;
+    }
+    return `${base}/basliklar/kanal/${encodeURIComponent(channelSlug)}`;
+  }
+
   window.addEventListener('focus', () => {
     if (Date.now() - popupOpenedAt < 80) return;
+    const hadOpenPopup = Boolean(eksiPopup && !eksiPopup.closed);
     closeEksiPopup();
+    if (hadOpenPopup) {
+      // Eklentinin pasif besleme isteği arka planda tamamlandığında listeyi otomatik tazele
+      setTimeout(() => {
+        refreshCurrentViewData();
+      }, 450);
+    }
   });
 
   el.closePopupNowBtn.addEventListener('click', () => {
@@ -202,6 +222,12 @@
       el.presetRealBtn.classList.toggle('active', preset === 'real');
       el.presetRealBtn.classList.toggle('hybrid-active', preset === 'hybrid');
       el.presetRealBtn.textContent = preset === 'hybrid' ? 'Hibrit' : 'Gerçek';
+    }
+
+    if (el.syncChannelBtn) {
+      el.syncChannelBtn.textContent = isMockSourceActive()
+        ? 'Kanalı Yenile'
+        : "Ekşi'de Kanalı Aç & Besle ↗";
     }
   }
 
@@ -283,12 +309,31 @@
     el.feedList.innerHTML = '';
 
     if (topics.length === 0) {
-      el.feedList.innerHTML = `
-        <div class="empty-state">
-          Bu kanalda henüz geliştirici yoğunluğu %50 ve üzeri başlık bulunmuyor.
-          Üstteki <strong>Kanalı Yenile</strong> düğmesiyle kaynak veriyi çekebilirsiniz.
-        </div>
-      `;
+      if (isMockSourceActive()) {
+        el.feedList.innerHTML = `
+          <div class="empty-state">
+            Bu kanalda henüz geliştirici yoğunluğu %50 ve üzeri başlık bulunmuyor.
+            Üstteki <strong>Kanalı Yenile</strong> düğmesiyle kaynak veriyi çekebilirsiniz.
+          </div>
+        `;
+      } else {
+        el.feedList.innerHTML = `
+          <div class="empty-state">
+            <p style="margin-top:0;margin-bottom:10px;">
+              <strong>Gerçek Ekşi Modu aktif:</strong> Sahte (mock) veriler gizlendi. Cloudflare bot koruması ve sıfır arka plan kazıma kuralı gereği sunucu doğrudan <code>eksisozluk.com</code>'u taramaz; veriler tarayıcınızdaki <strong>Süzgeç AI Eklentisi</strong> üzerinden pasif olarak beslenir.
+            </p>
+            <button type="button" id="empty-open-eksi-channel-btn" class="btn-secondary">
+              #${escapeHtml(chObj.name.toLowerCase())} Kanalını Ekşi'de Aç &amp; Otomatik Besle ↗
+            </button>
+          </div>
+        `;
+        const openChBtn = document.getElementById('empty-open-eksi-channel-btn');
+        if (openChBtn) {
+          openChBtn.addEventListener('click', () => {
+            openEksiPopup(buildRealChannelUrl(channelSlug));
+          });
+        }
+      }
       return;
     }
 
@@ -640,19 +685,19 @@
   });
 
   el.syncChannelBtn.addEventListener('click', async () => {
+    if (!isMockSourceActive()) {
+      // Gerçek Ekşi modunda senkron window.open ("eksiPencere") ile gerçek kanalı açar;
+      // eklenti sayfadaki başlıkları pasif olarak Süzgeç AI'a besler ve sekme dönüşünde liste tazelenir.
+      openEksiPopup(buildRealChannelUrl(state.activeChannel));
+      await loadChannelTopics(state.activeChannel);
+      return;
+    }
+
     el.syncChannelBtn.disabled = true;
     const prevText = el.syncChannelBtn.textContent;
     el.syncChannelBtn.textContent = 'Yenileniyor...';
     try {
-      // Gerçek Ekşi modunda toplu tarama kapalıdır; yalnızca MySQL üzerindeki pasif beslenmiş listeyi tazeler
-      const isMockSource =
-        !state.eksiBaseUrl ||
-        state.eksiBaseUrl.includes('localhost:4000') ||
-        state.eksiBaseUrl.includes('127.0.0.1:4000');
-
-      if (isMockSource) {
-        await fetch(`/api/sync/${encodeURIComponent(state.activeChannel)}`, { method: 'POST' });
-      }
+      await fetch(`/api/sync/${encodeURIComponent(state.activeChannel)}`, { method: 'POST' });
       await loadChannelTopics(state.activeChannel);
     } finally {
       el.syncChannelBtn.disabled = false;

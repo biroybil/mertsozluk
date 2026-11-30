@@ -7,6 +7,7 @@ const { getRuntimeState, applyRuntimeSettings } = require('./services/runtimeSet
 const {
   syncChannel,
   ingestFromExtension,
+  ingestBatchFromExtension,
   listTopics,
   getTopicEntries,
   searchTopics,
@@ -141,10 +142,20 @@ function createApp({ eksiBaseUrl, classifier = classifierService } = {}) {
     }
   });
 
-  // Pasif Chrome Eklentisi Besleme Ucu
+  // Pasif Chrome Eklentisi Tekil Başlık Besleme Ucu
   app.post('/api/ingest', async (req, res, next) => {
     try {
       const result = await ingestFromExtension(req.body, { classifier });
+      res.status(200).json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Pasif Chrome Eklentisi Kanal Akışı Çoklu Başlık (.topic-item) Besleme Ucu (Tek Batch AI Çağrısı)
+  app.post('/api/ingest-batch', async (req, res, next) => {
+    try {
+      const result = await ingestBatchFromExtension(req.body, { classifier });
       res.status(200).json(result);
     } catch (err) {
       next(err);
@@ -159,7 +170,11 @@ function createApp({ eksiBaseUrl, classifier = classifierService } = {}) {
         req.query.minInfoRatio !== undefined
           ? Number(req.query.minInfoRatio)
           : config.highDensityThreshold;
-      const topics = await listTopics({ channel, minInfoRatio });
+      const topics = await listTopics({
+        channel,
+        minInfoRatio,
+        baseUrl: resolveEksiBaseUrl()
+      });
       res.json({
         channel,
         minInfoRatio,
@@ -203,7 +218,8 @@ function createApp({ eksiBaseUrl, classifier = classifierService } = {}) {
     try {
       const result = await searchTopics({
         q: req.query.q || '',
-        mode: req.query.mode || 'full'
+        mode: req.query.mode || 'full',
+        baseUrl: resolveEksiBaseUrl()
       });
       res.json(result);
     } catch (err) {

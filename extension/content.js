@@ -10,6 +10,7 @@
   'use strict';
 
   const MAX_ENTRIES_PER_INGEST = 25;
+  const MAX_TOPICS_PER_BATCH = 8;
   const MAX_LOOKUP_IDS = 80;
   const OBSERVER_DEBOUNCE_MS = 350;
   const OBSERVER_MIN_INTERVAL_MS = 1500;
@@ -48,32 +49,16 @@
     }
   }
 
-  /**
-   * Görev 1: Ekranda açık olan başlığı ve görünür entry'leri (maksimum 25 adet) pasif olarak DOM'dan okur.
-   */
-  function extractTopicFromDom(doc, pageUrl) {
-    const { SELECTORS, isAllowedPageUrl, parseTopicHref } = getSelectorsLib();
-    if (!isAllowedPageUrl(pageUrl)) {
-      return null;
-    }
-
-    const headerEl = doc.querySelector(SELECTORS.topicHeader);
-    if (!headerEl) return null;
-
-    const urlInfo = parseTopicHref(pageUrl);
-    const eksiTopicId = Number(headerEl.getAttribute('data-id')) || urlInfo?.eksiTopicId || 0;
-    const titleSpan = doc.querySelector(SELECTORS.topicTitleSpan);
-    const title = (
-      headerEl.getAttribute('data-title') ||
-      (titleSpan ? titleSpan.textContent : headerEl.textContent) ||
-      ''
-    )
-      .replace(/\s+/g, ' ')
-      .trim();
-
-    const slug = (headerEl.getAttribute('data-slug') || urlInfo?.slug || '').trim();
-    if (!eksiTopicId || !title) {
-      return null;
+  function detectChannel(doc, pageUrl) {
+    const { SELECTORS } = getSelectorsLib();
+    try {
+      const pathname = new URL(pageUrl).pathname.toLowerCase();
+      const urlChMatch = pathname.match(/^\/basliklar\/kanal\/([a-z0-9-]+)/i);
+      if (urlChMatch) {
+        return urlChMatch[1].toLowerCase();
+      }
+    } catch {
+      // ignore relative URL parse errors
     }
 
     const activeNav = doc.querySelector(SELECTORS.activeChannelNav);
@@ -83,15 +68,52 @@
       const chMatch = navHref.match(/\/basliklar\/kanal\/([a-z0-9-]+)/i);
       if (chMatch) channel = chMatch[1].toLowerCase();
     }
-    if (!channel) {
-      channel = 'gundem';
-    }
-    const origin = resolveOrigin(pageUrl);
+    return channel || 'gundem';
+  }
 
-    const entryNodes = doc.querySelectorAll(SELECTORS.entryItem);
+  function extractHeaderMeta(headerEl, fallbackUrl) {
+    const { SELECTORS, parseTopicHref } = getSelectorsLib();
+    if (!headerEl) return null;
+
+    const anchorEl = headerEl.querySelector('a[href]');
+    const anchorParsed = anchorEl ? parseTopicHref(anchorEl.getAttribute('href') || '') : null;
+    const urlInfo = fallbackUrl ? parseTopicHref(fallbackUrl) : null;
+
+    const eksiTopicId =
+      Number(headerEl.getAttribute('data-id')) ||
+      anchorParsed?.eksiTopicId ||
+      urlInfo?.eksiTopicId ||
+      0;
+
+    const titleSpan = headerEl.querySelector('span[itemprop="name"], a span, a') ||
+      headerEl.ownerDocument?.querySelector(SELECTORS.topicTitleSpan);
+    const title = (
+      headerEl.getAttribute('data-title') ||
+      (titleSpan ? titleSpan.textContent : headerEl.textContent) ||
+      ''
+    )
+      .replace(/\s+/g, ' ')
+      .trim();
+
+    const slug = (
+      headerEl.getAttribute('data-slug') ||
+      anchorParsed?.slug ||
+      urlInfo?.slug ||
+      ''
+    ).trim();
+
+    if (!eksiTopicId || !title) {
+      return null;
+    }
+    return { eksiTopicId, slug, title };
+  }
+
+  function extractEntriesWithin(scopeEl, origin, maxEntries) {
+    const { SELECTORS } = getSelectorsLib();
+    const entryNodes = scopeEl.querySelectorAll(SELECTORS.entryItem);
     const entries = [];
 
-    for (let i = 0; i < entryNodes.length && entries.length < MAX_ENTRIES_PER_INGEST; i += 1) {
+    for (let i = 0; i < entryNodes.length && entries.length < maxEntries; i += 1) {
       const li = entryNodes[i];
       const entryId = Number(li.getAttribute('data-id'));
       if (!Number.isInteger(entryId) || entryId <= 0) continue;
@@ -123,6 +145,26 @@
       });
     }
 
+    return entries;
+  }
+
+  /**
+   * Görev 1A: Ekranda açık olan tekil başlığı ve görünür entry'leri (maksimum 25 adet) pasif olarak DOM'dan okur.
+   */
+  function extractTopicFromDom(doc, pageUrl) {
+    const { SELECTORS, isAllowedPageUrl } = getSelectorsLib();
+    if (!isAllowedPageUrl(pageUrl)) {
+      return null;
+    }
+
+    const headerEl = doc.querySelector(SELECTORS.topicHeader);
+    const topicMeta = extractHeaderMeta(headerEl, pageUrl);
+    if (!topicMeta) return null;
+
+    const channel = detectChannel(doc, pageUrl);
+    const origin = resolveOrigin(pageUrl);
+    const entries = extractEntriesWithin(doc, origin, MAX_ENTRIES_PER_INGEST);
+
     if (entries.length === 0) {
       return null;
     }
@@ -130,12 +172,56 @@
     return {
       url: pageUrl,
       channel,
-      topic: {
-        eksiTopicId,
-        slug,
-        title
-      },
+      topic: topicMeta,
       entries
+    };
+  }
+
+  /**
+   * Görev 1B: Gerçek eksisozluk.com ana sayfa / gündem / kanal akışlarındaki çoklu `.topic-item` bloklarını
+   * birbirine karıştırmadan (maks 8 başlık, toplam maks 25 entry) tek pakette okur.
+   */
+  function extractStreamBatchFromDom(doc, pageUrl) {
+    const { SELECTORS, isAllowedPageUrl } = getSelectorsLib();
+    if (!isAllowedPageUrl(pageUrl)) {
+      return null;
+    }
+
+    const topicBlocks = doc.querySelectorAll('#topic .topic-item, .topic-item');
+    if (!topicBlocks || topicBlocks.length === 0) {
+      return null;
+    }
+
+    const channel = detectChannel(doc, pageUrl);
+    const origin = resolveOrigin(pageUrl);
+    const topics = [];
+    let remainingBudget = MAX_ENTRIES_PER_INGEST;
+
+    for (let i = 0; i < topicBlocks.length && topics.length < MAX_TOPICS_PER_BATCH && remainingBudget > 0; i += 1) {
+      const block = topicBlocks[i];
+      const headerEl = block.querySelector(SELECTORS.topicHeader);
+      const topicMeta = extractHeaderMeta(headerEl, null);
+      if (!topicMeta) continue;
+
+      const entries = extractEntriesWithin(block, origin, remainingBudget);
+      if (entries.length === 0) continue;
+
+      remainingBudget -= entries.length;
+      topics.push({
+        topic: topicMeta,
+        channel,
+        entries
+      });
+    }
+
+    if (topics.length === 0) {
+      return null;
+    }
+
+    return {
+      url: pageUrl,
+      channel,
+      topics
     };
   }
 
@@ -284,21 +370,40 @@
     const docState = getDocState(doc);
     let ingestedChanged = false;
 
-    // 1) Açık başlık varsa ve bu sayfa parmak izi daha önce gönderilmediyse yerel Süzgeç API'sine gönder
-    const topicPayload = extractTopicFromDom(doc, pageUrl);
-    if (topicPayload) {
-      const ingestSig = `${topicPayload.topic.eksiTopicId}:${topicPayload.entries
-        .map((e) => e.entryId)
-        .join(',')}`;
+    // 1A) Gündem / Kanal akışı gibi çoklu `.topic-item` sayfasıysa hepsini tek toplu pakette gönder
+    const streamBatch = extractStreamBatchFromDom(doc, pageUrl);
+    if (streamBatch && streamBatch.topics.length > 0) {
+      const batchSig = `BATCH:${streamBatch.topics
+        .map((t) => `${t.topic.eksiTopicId}[${t.entries.map((e) => e.entryId).join(',')}]`)
+        .join('|')}`;
 
-      if (ingestSig !== docState.lastIngestSignature) {
-        const ingestRes = await sendBridgeMessage({
-          type: 'SUZGEC_INGEST',
-          payload: topicPayload
+      if (batchSig !== docState.lastIngestSignature) {
+        const batchRes = await sendBridgeMessage({
+          type: 'SUZGEC_INGEST_BATCH',
+          payload: streamBatch
         });
-        if (ingestRes?.ok) {
-          docState.lastIngestSignature = ingestSig;
+        if (batchRes?.ok) {
+          docState.lastIngestSignature = batchSig;
           ingestedChanged = true;
+        }
+      }
+    } else {
+      // 1B) Tekil başlık sayfasıysa ve parmak izi değiştiyse tekil pakette gönder
+      const topicPayload = extractTopicFromDom(doc, pageUrl);
+      if (topicPayload) {
+        const ingestSig = `${topicPayload.topic.eksiTopicId}:${topicPayload.entries
+          .map((e) => e.entryId)
+          .join(',')}`;
+
+        if (ingestSig !== docState.lastIngestSignature) {
+          const ingestRes = await sendBridgeMessage({
+            type: 'SUZGEC_INGEST',
+            payload: topicPayload
+          });
+          if (ingestRes?.ok) {
+            docState.lastIngestSignature = ingestSig;
+            ingestedChanged = true;
+          }
         }
       }
     }
@@ -412,9 +517,11 @@
 
   const exported = {
     MAX_ENTRIES_PER_INGEST,
+    MAX_TOPICS_PER_BATCH,
     MAX_LOOKUP_IDS,
     MAX_OBSERVER_LOOKUPS_PER_PAGE,
     extractTopicFromDom,
+    extractStreamBatchFromDom,
     extractSidebarTopicsFromDom,
     renderSidebarBadges,
     isSelfBadgeMutation,

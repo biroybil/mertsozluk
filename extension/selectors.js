@@ -8,9 +8,10 @@
   const SELECTORS = Object.freeze({
     sidebarRoot: '#partial-index, #index-section',
     topicListLinks: 'ul.topic-list li a',
-    topicHeader: 'h1#title[data-id], h1#title',
-    topicTitleSpan: 'h1#title span[itemprop="name"], h1#title a span, h1#title a',
-    entryItem: 'ul#entry-item-list li[data-id]',
+    topicHeader: 'h1[data-id], h1[id="title"]',
+    topicTitleSpan:
+      'h1[data-id] span[itemprop="name"], h1[id="title"] span[itemprop="name"], h1[id="title"] a span, h1[id="title"] a',
+    entryItem: 'ul[id="entry-item-list"] li[data-id], ul.entry-item-list li[data-id]',
     entryContent: '.content',
     entryAuthor: 'a.entry-author',
     entryDate: 'a.entry-date',

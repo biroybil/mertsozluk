@@ -111,6 +111,14 @@ async function handleRuntimeMessage(message) {
     return { ok: true, data: result };
   }
 
+  if (type === 'SUZGEC_INGEST_BATCH') {
+    const result = await callSuzgecApi(settings.apiBaseUrl, '/api/ingest-batch', {
+      method: 'POST',
+      body: message.payload
+    });
+    return { ok: true, data: result };
+  }
+
   if (type === 'SUZGEC_LOOKUP') {
     const result = await callSuzgecApi(settings.apiBaseUrl, '/api/topics/lookup', {
       method: 'POST',

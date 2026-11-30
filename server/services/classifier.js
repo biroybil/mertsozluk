@@ -212,7 +212,7 @@ class MockClassifierAdapter {
   async classifyBatch(topicTitle, entries) {
     const map = new Map();
     for (const entry of entries) {
-      map.set(Number(entry.entryId), this.classifyOne(topicTitle, entry.content));
+      map.set(Number(entry.entryId), this.classifyOne(entry.topicTitle || topicTitle, entry.content));
     }
     return map;
   }
@@ -281,7 +281,7 @@ class GeminiClassifierAdapter {
 
     const formattedItems = chunk.map((e) => ({
       entryId: Number(e.entryId),
-      context: `[Başlık]: ${topicTitle}\n[Yorum]: ${e.content}`
+      context: `[Başlık]: ${e.topicTitle || topicTitle}\n[Yorum]: ${e.content}`
     }));
 
     const systemInstruction = [
@@ -372,7 +372,10 @@ class GeminiClassifierAdapter {
       for (const entry of chunk) {
         const id = Number(entry.entryId);
         if (!resultMap.has(id)) {
-          resultMap.set(id, this.fallbackAdapter.classifyOne(topicTitle, entry.content));
+          resultMap.set(
+            id,
+            this.fallbackAdapter.classifyOne(entry.topicTitle || topicTitle, entry.content)
+          );
         }
       }
     }
