@@ -10,6 +10,7 @@ const {
   ingestBatchFromExtension,
   listTopics,
   getTopicEntries,
+  getEntryRevisions,
   searchTopics,
   lookupTopics,
   reclassifyTopic
@@ -197,6 +198,16 @@ function createApp({ eksiBaseUrl, classifier = classifierService } = {}) {
         minScore: req.query.minScore || 1,
         includeFiltered
       });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Okuyucu: Düzenlenmiş Yorumun Geçmiş Sürümleri ve AI Karar Farkı
+  app.get('/api/entries/:entryId/revisions', async (req, res, next) => {
+    try {
+      const result = await getEntryRevisions(req.params.entryId);
       res.json(result);
     } catch (err) {
       next(err);

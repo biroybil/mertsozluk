@@ -309,4 +309,227 @@ describe('FAZ 5 — Kullanıcı Kabul Testi (E2E UAT): Tam Yaşam Döngüsü Do�
 
     streamDom.window.close();
   });
+
+  it('UAT-6: Yorum sürümleme (entry_revisions), <%15 küçük düzeltmede 0 AI maliyeti, >=%15 değişimde yeniden puanlama ve Okuyucu geçmiş paneli doğrulanmalı', async () => {
+    const topicUrl = 'https://eksisozluk.com/docker-ag-yalitimi-ve-iptables-kurallari--93010';
+    const v1Content =
+      'Docker bridge ağında konteynerler arası yalıtım sağlamak için icc=false parametresi ve özel iptables DOCKER-USER zinciri teknik olarak yapılandırılmalıdır.';
+
+    const getBatchCalls = async () => {
+      const st = await (await fetch(`${apiUrl}/api/status`)).json();
+      return st.classifier.stats.batchCalls;
+    };
+
+    const calls0 = await getBatchCalls();
+
+    // 1) İlk besleme: 1 AI batch çağrısı harcar, bilgi olarak kaydedilir
+    const r1 = await (
+      await fetch(`${apiUrl}/api/ingest`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: topicUrl,
+          channel: 'teknoloji',
+          topic: {
+            eksiTopicId: 93010,
+            slug: 'docker-ag-yalitimi-ve-iptables-kurallari',
+            title: 'docker ağ yalıtımı ve iptables kuralları'
+          },
+          entries: [
+            {
+              entryId: 993001,
+              author: 'netadmin',
+              date: '01.12.2026 09:00',
+              content: v1Content,
+              permalink: 'https://eksisozluk.com/entry/993001'
+            }
+          ]
+        })
+      })
+    ).json();
+
+    const calls1 = await getBatchCalls();
+    assert.equal(r1.newEntriesClassified, 1);
+    assert.equal(calls1 - calls0, 1, 'İlk besleme 1 AI çağrısı yapmalı');
+    assert.equal(r1.topic.infoRatio, 1, 'İlk sürüm %100 Bilgi olmalı');
+
+    // 2) Birebir aynı metinle tekrar besleme: SHA-256 eşleşir -> 0 AI çağrısı, 0 revizyon!
+    const rSame = await (
+      await fetch(`${apiUrl}/api/ingest`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: topicUrl,
+          channel: 'teknoloji',
+          topic: {
+            eksiTopicId: 93010,
+            slug: 'docker-ag-yalitimi-ve-iptables-kurallari',
+            title: 'docker ağ yalıtımı ve iptables kuralları'
+          },
+          entries: [
+            {
+              entryId: 993001,
+              author: 'netadmin',
+              date: '01.12.2026 09:00',
+              content: `  ${v1Content}  `,
+              permalink: 'https://eksisozluk.com/entry/993001'
+            }
+          ]
+        })
+      })
+    ).json();
+
+    const calls2 = await getBatchCalls();
+    assert.equal(rSame.cachedEntriesSkipped, 1);
+    assert.equal(rSame.minorEditsUpdated, 0);
+    assert.equal(rSame.significantEditsReclassified, 0);
+    assert.equal(calls2 - calls1, 0, 'Aynı içerikte 0 AI çağrısı yapılmalı');
+
+    // 3) Küçük imla düzeltmesi (<%15 fark): Eski sürüm arşivlenir ama 0 AI çağrısı harcanır!
+    const v2MinorTypo = v1Content.replace('yapılandırılmalıdır.', 'yapılandırılır.');
+    const rMinor = await (
+      await fetch(`${apiUrl}/api/ingest`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: topicUrl,
+          channel: 'teknoloji',
+          topic: {
+            eksiTopicId: 93010,
+            slug: 'docker-ag-yalitimi-ve-iptables-kurallari',
+            title: 'docker ağ yalıtımı ve iptables kuralları'
+          },
+          entries: [
+            {
+              entryId: 993001,
+              author: 'netadmin',
+              date: '01.12.2026 09:00 ~ 09:12',
+              content: v2MinorTypo,
+              permalink: 'https://eksisozluk.com/entry/993001'
+            }
+          ]
+        })
+      })
+    ).json();
+
+    const calls3 = await getBatchCalls();
+    assert.equal(rMinor.minorEditsUpdated, 1, 'Küçük düzeltme minorEditsUpdated olarak işlenmeli');
+    assert.equal(rMinor.significantEditsReclassified, 0);
+    assert.equal(calls3 - calls2, 0, 'Küçük imla düzeltmesinde SIFIR AI çağrısı harcanmalı');
+
+    // 4) Büyük içerik değişimi / entry boşaltma (>=%15 fark): Eski hal arşivlenir ve yeniden puanlanır!
+    const v3WipedToComplaint =
+      'edit: silindi. sabahtan beri berbat ötesi kesintilerden bıktık usandık rezalet resmen mağdur ediliyoruz şikayetçiyim.';
+    const rMajor = await (
+      await fetch(`${apiUrl}/api/ingest`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          url: topicUrl,
+          channel: 'teknoloji',
+          topic: {
+            eksiTopicId: 93010,
+            slug: 'docker-ag-yalitimi-ve-iptables-kurallari',
+            title: 'docker ağ yalıtımı ve iptables kuralları'
+          },
+          entries: [
+            {
+              entryId: 993001,
+              author: 'netadmin',
+              date: '01.12.2026 09:00 ~ 09:40',
+              content: v3WipedToComplaint,
+              permalink: 'https://eksisozluk.com/entry/993001'
+            }
+          ]
+        })
+      })
+    ).json();
+
+    const calls4 = await getBatchCalls();
+    assert.equal(rMajor.significantEditsReclassified, 1, '>=%15 değişimde yeniden sınıflandırılmalı');
+    assert.equal(calls4 - calls3, 1, 'Anlamlı değişimde tam 1 AI çağrısı yapılmalı');
+    assert.equal(rMajor.topic.infoRatio, 0, 'Entry yakınmaya dönüştüğü için başlık bilgi oranı 0 olmalı');
+
+    // 5) GET /api/entries/993001/revisions her 2 eski sürümü de eksiksiz döndürmeli
+    const revApi = await (await fetch(`${apiUrl}/api/entries/993001/revisions`)).json();
+    assert.equal(revApi.ok, true);
+    assert.equal(revApi.entry.revisionCount, 2);
+    assert.equal(revApi.entry.category, 'yakinma');
+    assert.equal(revApi.revisions.length, 2);
+    assert.equal(revApi.revisions[0].revisionNo, 2);
+    assert.equal(revApi.revisions[0].reclassified, true);
+    assert.equal(revApi.revisions[0].previousCategory, 'bilgi');
+    assert.equal(revApi.revisions[0].previousContent, v2MinorTypo);
+    assert.equal(revApi.revisions[1].revisionNo, 1);
+    assert.equal(revApi.revisions[1].reclassified, false);
+    assert.equal(revApi.revisions[1].previousContent, v1Content);
+
+    // 6) Web Okuyucu arayüzünde "Düzenlenmiş (2 eski sürüm)" rozeti ve açılır geçmiş paneli çalışmalı
+    const rawHtml = await (await fetch(`${apiUrl}/`)).text();
+    const appJsCode = await (await fetch(`${apiUrl}/app.js`)).text();
+    const inlineHtml = rawHtml.replace('<script src="/app.js"></script>', '');
+
+    const webDom = new JSDOM(inlineHtml, {
+      url: `${apiUrl}/`,
+      runScripts: 'dangerously',
+      pretendToBeVisual: true,
+      beforeParse(win) {
+        win.fetch = (input, init) => {
+          const u = typeof input === 'string' && input.startsWith('/') ? `${apiUrl}${input}` : input;
+          return fetch(u, init);
+        };
+      }
+    });
+
+    webDom.window.eval(appJsCode);
+    await webDom.window.__suzgecApp.ready;
+    await webDom.window.__suzgecApp.openReader(93010);
+
+    const revBtn = webDom.window.document.querySelector('.rev-badge-btn');
+    assert.ok(revBtn, 'Okuyucuda Düzenlenmiş rozeti görünmeli');
+    assert.match(revBtn.textContent, /2 eski sürüm/);
+
+    revBtn.click();
+    await new Promise((r) => setTimeout(r, 80));
+
+    const renderedRevs = webDom.window.document.querySelectorAll('.rev-item');
+    assert.equal(renderedRevs.length, 2, 'Tıklanınca her iki geçmiş sürüm kutusu açılmalı');
+    assert.match(webDom.window.document.querySelector('.entry-revisions-panel').textContent, /DOCKER-USER/);
+
+    webDom.window.close();
+  });
+
+  it('UAT-7: Verimlilik ve gecikme bütçeleri (SHA-256 + %15 fark motoru + MySQL önbellekten şıp diye okuma)', async () => {
+    const { performance } = require('node:perf_hooks');
+    const { computeContentHash, shouldReclassifyOnEdit } = require('../server/services/revisionUtils');
+
+    const sampleA =
+      'PostgreSQL MVCC mimarisinde ölü satırların (dead tuples) temizlenmesi için autovacuum eşikleri tablo boyutuna göre ayarlanmalıdır.';
+    const sampleB =
+      'PostgreSQL MVCC mimarisinde ölü satırların (dead tuples) temizlenmesi için autovacuum eşikleri büyük tablo boyutuna göre ayarlanmalıdır.';
+
+    const t0 = performance.now();
+    for (let i = 0; i < 500; i += 1) {
+      computeContentHash(sampleA);
+      shouldReclassifyOnEdit(sampleA, sampleB);
+    }
+    const diffBenchMs = performance.now() - t0;
+    assert.ok(diffBenchMs < 120, `500 adet SHA-256 + Levenshtein fark hesabı <120ms olmalı (ölçülen: ${diffBenchMs.toFixed(2)}ms)`);
+
+    const callsBeforeReads = (await (await fetch(`${apiUrl}/api/status`)).json()).classifier.stats.batchCalls;
+
+    const readStart = performance.now();
+    const feedRes = await (await fetch(`${apiUrl}/api/topics?channel=teknoloji&minInfoRatio=0.5`)).json();
+    const searchRes = await (await fetch(`${apiUrl}/api/search?q=mimari&mode=full`)).json();
+    const readerRes = await (await fetch(`${apiUrl}/api/topics/78101/entries?categories=bilgi&minScore=5`)).json();
+    const totalReadMs = performance.now() - readStart;
+
+    const callsAfterReads = (await (await fetch(`${apiUrl}/api/status`)).json()).classifier.stats.batchCalls;
+
+    assert.ok(feedRes.topics.length > 0);
+    assert.ok(searchRes.highDensity.length >= 3);
+    assert.ok(readerRes.entries.length > 0);
+    assert.equal(callsAfterReads - callsBeforeReads, 0, 'Kanal, arama ve okuyucu sorguları SIFIR AI isteği harcamalı');
+    assert.ok(totalReadMs < 150, `3 ardışık MySQL okuma/arama/filtreleme toplamı <150ms olmalı (ölçülen: ${totalReadMs.toFixed(2)}ms)`);
+  });
 });

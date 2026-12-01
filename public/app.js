@@ -617,16 +617,28 @@
       const p = entry.probabilities;
       const catLabel = CATEGORY_LABELS[entry.category] || entry.category;
       const entryUrl = entry.eksiEntryUrl || entry.permalink;
+      const revCount = Number(entry.revisionCount || 0);
+
+      const revisionBadgeHtml =
+        revCount > 0
+          ? `<button type="button" class="rev-badge-btn" data-entry-id="${entry.entryId}" aria-expanded="false">
+               Düzenlenmiş (${revCount} eski sürüm) ⌄
+             </button>`
+          : entry.isEdited
+            ? '<span class="rev-static-pill" title="Süzgeç yakalamadan önce Ekşi Sözlük üzerinde düzeltilmiş">Düzeltilmiş (~)</span>'
+            : '';
 
       article.innerHTML = `
         <div class="entry-head">
-          <div>
+          <div class="entry-head-left">
             <span class="cat-badge ${escapeHtml(entry.category)}">${escapeHtml(catLabel)}</span>
             ${entry.isFilteredOut ? '<span class="score-pill">Filtre dışı</span>' : ''}
+            ${revisionBadgeHtml}
           </div>
           <span class="score-pill">Katkı Puanı: ${entry.score}/10</span>
         </div>
         <div class="entry-content">${escapeHtml(entry.content)}</div>
+        <div class="entry-revisions-panel hidden" data-loaded="0"></div>
         <div class="entry-probs">
           ${renderStackedBar(p)}
           <div class="entry-probs-legend">
@@ -647,6 +659,64 @@
           </button>
         </footer>
       `;
+
+      const revBtn = article.querySelector('.rev-badge-btn');
+      const revPanel = article.querySelector('.entry-revisions-panel');
+      if (revBtn && revPanel) {
+        revBtn.addEventListener('click', async () => {
+          const isHidden = revPanel.classList.contains('hidden');
+          if (!isHidden) {
+            revPanel.classList.add('hidden');
+            revBtn.setAttribute('aria-expanded', 'false');
+            revBtn.textContent = `Düzenlenmiş (${revCount} eski sürüm) ⌄`;
+            return;
+          }
+
+          revPanel.classList.remove('hidden');
+          revBtn.setAttribute('aria-expanded', 'true');
+          revBtn.textContent = `Eski sürümleri gizle (${revCount}) ⌃`;
+
+          if (revPanel.dataset.loaded === '1') return;
+          revPanel.innerHTML = '<div class="rev-loading">Eski sürümler yükleniyor...</div>';
+
+          try {
+            const revRes = await fetch(`/api/entries/${encodeURIComponent(entry.entryId)}/revisions`);
+            const revData = await revRes.json();
+            if (!revRes.ok || !revData.ok) {
+              revPanel.innerHTML = '<div class="rev-loading">Geçmiş sürümler alınamadı.</div>';
+              return;
+            }
+            const itemsHtml = (revData.revisions || [])
+              .map((rev) => {
+                const prevCatLabel = CATEGORY_LABELS[rev.previousCategory] || rev.previousCategory;
+                const modeNote = rev.reclassified
+                  ? '<span class="rev-tag rev-tag-ai">AI Yeniden Puanladı (>=%15 fark)</span>'
+                  : '<span class="rev-tag rev-tag-zero">Küçük Düzeltme (0 AI Token)</span>';
+                return `
+                  <div class="rev-item">
+                    <div class="rev-item-head">
+                      <strong>Eski Sürüm #${rev.revisionNo}</strong>
+                      <span>Değişim: %${pct(rev.changeRatio)}</span>
+                      ${modeNote}
+                    </div>
+                    <div class="rev-decision-diff">
+                      Önceki Karar: <strong>${escapeHtml(prevCatLabel)} (${rev.previousScore}/10)</strong>
+                      &rarr; Güncel Karar: <strong>${escapeHtml(catLabel)} (${entry.score}/10)</strong>
+                      ${rev.previousEntryDate ? ` · <span>${escapeHtml(rev.previousEntryDate)}</span>` : ''}
+                    </div>
+                    <div class="rev-old-content">${escapeHtml(rev.previousContent)}</div>
+                  </div>
+                `;
+              })
+              .join('');
+
+            revPanel.innerHTML = `<div class="rev-list">${itemsHtml}</div>`;
+            revPanel.dataset.loaded = '1';
+          } catch {
+            revPanel.innerHTML = '<div class="rev-loading">Bağlantı hatası oluştu.</div>';
+          }
+        });
+      }
 
       const permalinkEl = article.querySelector('.entry-permalink');
       permalinkEl.addEventListener('click', (ev) => {

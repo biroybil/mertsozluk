@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS entries (
   author VARCHAR(128) NOT NULL,
   entry_date VARCHAR(64) NOT NULL,
   content TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_turkish_ci NOT NULL,
+  content_hash CHAR(64) NOT NULL DEFAULT '',
   permalink VARCHAR(512) NOT NULL,
   category ENUM('bilgi', 'mizah', 'ironi', 'yakinma') NOT NULL,
   score TINYINT UNSIGNED NOT NULL,
@@ -48,7 +49,9 @@ CREATE TABLE IF NOT EXISTS entries (
   prob_ironi DECIMAL(5,4) NOT NULL,
   prob_yakinma DECIMAL(5,4) NOT NULL,
   classifier_provider VARCHAR(32) NOT NULL DEFAULT 'mock',
+  revision_count INT UNSIGNED NOT NULL DEFAULT 0,
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   PRIMARY KEY (id),
   UNIQUE KEY uq_entries_entry_id (entry_id),
   KEY idx_entries_topic_cat_score (topic_id, category, score DESC),
@@ -57,4 +60,29 @@ CREATE TABLE IF NOT EXISTS entries (
     ON DELETE CASCADE,
   CONSTRAINT chk_entries_score
     CHECK (score BETWEEN 1 AND 10)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_turkish_ci;
+
+CREATE TABLE IF NOT EXISTS entry_revisions (
+  id INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  entry_id BIGINT UNSIGNED NOT NULL,
+  topic_id INT UNSIGNED NOT NULL,
+  revision_no INT UNSIGNED NOT NULL DEFAULT 1,
+  previous_content TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_turkish_ci NOT NULL,
+  previous_content_hash CHAR(64) NOT NULL DEFAULT '',
+  previous_entry_date VARCHAR(64) NOT NULL DEFAULT '',
+  previous_category ENUM('bilgi', 'mizah', 'ironi', 'yakinma') NOT NULL,
+  previous_score TINYINT UNSIGNED NOT NULL,
+  previous_prob_bilgi DECIMAL(5,4) NOT NULL,
+  previous_prob_mizah DECIMAL(5,4) NOT NULL,
+  previous_prob_ironi DECIMAL(5,4) NOT NULL,
+  previous_prob_yakinma DECIMAL(5,4) NOT NULL,
+  previous_provider VARCHAR(32) NOT NULL DEFAULT 'mock',
+  change_ratio DECIMAL(5,4) NOT NULL DEFAULT 0.0000,
+  reclassified TINYINT(1) NOT NULL DEFAULT 0,
+  archived_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_entry_revisions_entry (entry_id, revision_no DESC),
+  CONSTRAINT fk_entry_revisions_entry
+    FOREIGN KEY (entry_id) REFERENCES entries (entry_id)
+    ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_turkish_ci;

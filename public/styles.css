@@ -976,3 +976,105 @@ body {
   flex-wrap: wrap;
 }
 
+/* Yorum Sürümleme (entry_revisions) Rozet ve Karşılaştırma Paneli */
+.entry-head-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.rev-badge-btn {
+  border: 1px solid #cbd5e1;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 0.74rem;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.rev-badge-btn:hover {
+  border-color: var(--brand);
+  color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.rev-static-pill {
+  font-size: 0.73rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: var(--surface-subtle);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+.entry-revisions-panel {
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+}
+
+.rev-loading {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.rev-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.rev-item {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 10px 12px;
+}
+
+.rev-item-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  margin-bottom: 5px;
+}
+
+.rev-tag {
+  font-size: 0.71rem;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+}
+
+.rev-tag-ai {
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.rev-tag-zero {
+  background: var(--bilgi-bg);
+  color: var(--bilgi);
+}
+
+.rev-decision-diff {
+  font-size: 0.77rem;
+  color: var(--text-muted);
+  margin-bottom: 7px;
+}
+
+.rev-old-content {
+  font-size: 0.88rem;
+  color: #475569;
+  background: #f1f5f9;
+  padding: 8px 10px;
+  border-radius: 6px;
+  white-space: pre-line;
+}
+

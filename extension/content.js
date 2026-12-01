@@ -49,6 +49,17 @@
     }
   }
 
+  // Aynı sayfada düzenlenmiş (editlenmiş) yorumları yakalamak için hafif 32-bit FNV-1a metin imzası
+  function quickTextFingerprint(str) {
+    const normalized = String(str || '').replace(/\s+/g, ' ').trim();
+    let h = 0x811c9dc5;
+    for (let i = 0; i < normalized.length; i += 1) {
+      h ^= normalized.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return (h >>> 0).toString(36);
+  }
+
   function detectChannel(doc, pageUrl) {
     const { SELECTORS } = getSelectorsLib();
     try {
@@ -374,7 +385,12 @@
     const streamBatch = extractStreamBatchFromDom(doc, pageUrl);
     if (streamBatch && streamBatch.topics.length > 0) {
       const batchSig = `BATCH:${streamBatch.topics
-        .map((t) => `${t.topic.eksiTopicId}[${t.entries.map((e) => e.entryId).join(',')}]`)
+        .map(
+          (t) =>
+            `${t.topic.eksiTopicId}[${t.entries
+              .map((e) => `${e.entryId}@${quickTextFingerprint(e.content)}`)
+              .join(',')}]`
+        )
         .join('|')}`;
 
       if (batchSig !== docState.lastIngestSignature) {
@@ -388,11 +404,11 @@
         }
       }
     } else {
-      // 1B) Tekil başlık sayfasıysa ve parmak izi değiştiyse tekil pakette gönder
+      // 1B) Tekil başlık sayfasıysa ve parmak izi (entryId + metin özeti) değiştiyse gönder
       const topicPayload = extractTopicFromDom(doc, pageUrl);
       if (topicPayload) {
         const ingestSig = `${topicPayload.topic.eksiTopicId}:${topicPayload.entries
-          .map((e) => e.entryId)
+          .map((e) => `${e.entryId}@${quickTextFingerprint(e.content)}`)
           .join(',')}`;
 
         if (ingestSig !== docState.lastIngestSignature) {

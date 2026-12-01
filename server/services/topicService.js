@@ -4,6 +4,11 @@ const { classifierService, VALID_CATEGORIES } = require('./classifier');
 const { parseChannelHtml, parseTopicHtml } = require('./htmlParser');
 const { isAllowedEksiUrl, parseTopicUrl } = require('../shared/selectors');
 const { slugifyTr } = require('../../mock-eksi/data');
+const {
+  computeContentHash,
+  hasEksiEditMarker,
+  shouldReclassifyOnEdit
+} = require('./revisionUtils');
 
 // Eşzamanlı aynı başlık isteklerinin çifte AI çağrısı üretmesini önleyen uçuş kilidi
 const inFlightTopicPromises = new Map();
@@ -72,6 +77,7 @@ function formatTopicRow(row) {
 }
 
 function formatEntryRow(row) {
+  const revisionCount = Number(row.revision_count || 0);
   return {
     id: Number(row.id),
     entryId: Number(row.entry_id),
@@ -79,6 +85,7 @@ function formatEntryRow(row) {
     author: row.author,
     date: row.entry_date,
     content: row.content,
+    contentHash: row.content_hash || '',
     permalink: row.permalink || `${config.eksiBaseUrl}/entry/${row.entry_id}`,
     eksiEntryUrl: `${config.eksiBaseUrl}/entry/${row.entry_id}`,
     category: row.category,
@@ -89,7 +96,242 @@ function formatEntryRow(row) {
       ironi: Number(row.prob_ironi),
       yakinma: Number(row.prob_yakinma)
     },
-    provider: row.classifier_provider
+    provider: row.classifier_provider,
+    revisionCount,
+    isEdited: revisionCount > 0 || hasEksiEditMarker(row.entry_date)
+  };
+}
+
+/**
+ * Gelen entry listesini mevcut veritabanı önbelleğiyle karşılaştırır:
+ * - SHA-256 özeti birebir aynıysa: 0 DB yazması, 0 AI çağrısı (Cache Hit)
+ * - İçerik değişmiş ve fark <%15 ise: Eski sürümü entry_revisions'a arşivler, 0 AI çağrısıyla metni günceller
+ * - İçerik değişmiş ve fark >=%15 ise veya yeni entry ise: Tek toplu AI çağrısıyla sınıflandırıp kaydeder
+ */
+async function processIncomingEntriesWithRevisions({
+  pool,
+  incomingEntries,
+  defaultTopicTitle,
+  classifier
+}) {
+  if (!incomingEntries || incomingEntries.length === 0) {
+    return {
+      newEntriesClassified: 0,
+      cachedEntriesSkipped: 0,
+      minorEditsUpdated: 0,
+      significantEditsReclassified: 0
+    };
+  }
+
+  const incomingIds = incomingEntries.map((e) => e.entryId);
+  const [existingRows] = await pool.query(
+    `SELECT id, entry_id, topic_id, entry_date, content, content_hash,
+            category, score, prob_bilgi, prob_mizah, prob_ironi, prob_yakinma,
+            classifier_provider, revision_count
+     FROM entries
+     WHERE entry_id IN (?)`,
+    [incomingIds]
+  );
+
+  const existingById = new Map();
+  for (const r of existingRows) {
+    existingById.set(Number(r.entry_id), r);
+  }
+
+  const brandNewEntries = [];
+  const minorEdits = [];
+  const significantEdits = [];
+  let cachedEntriesSkipped = 0;
+
+  for (const item of incomingEntries) {
+    const contentHash = computeContentHash(item.content);
+    const enriched = { ...item, contentHash };
+    const existing = existingById.get(item.entryId);
+
+    if (!existing) {
+      brandNewEntries.push(enriched);
+      continue;
+    }
+
+    const prevHash = existing.content_hash || computeContentHash(existing.content);
+    if (prevHash === contentHash) {
+      cachedEntriesSkipped += 1;
+      continue;
+    }
+
+    const { changeRatio, shouldReclassify } = shouldReclassifyOnEdit(
+      existing.content,
+      item.content
+    );
+
+    if (shouldReclassify) {
+      significantEdits.push({
+        ...enriched,
+        existing,
+        prevHash,
+        changeRatio
+      });
+    } else {
+      minorEdits.push({
+        ...enriched,
+        existing,
+        prevHash,
+        changeRatio
+      });
+    }
+  }
+
+  // 1) Küçük düzeltmeler (<%15 fark): SIFIR AI çağrısı ile geçmişe arşivle ve metni güncelle
+  for (const edit of minorEdits) {
+    const prev = edit.existing;
+    const nextRevNo = Number(prev.revision_count || 0) + 1;
+    await pool.query(
+      `INSERT INTO entry_revisions (
+         entry_id, topic_id, revision_no, previous_content, previous_content_hash,
+         previous_entry_date, previous_category, previous_score,
+         previous_prob_bilgi, previous_prob_mizah, previous_prob_ironi, previous_prob_yakinma,
+         previous_provider, change_ratio, reclassified
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+      [
+        edit.entryId,
+        prev.topic_id,
+        nextRevNo,
+        prev.content,
+        edit.prevHash,
+        prev.entry_date || '',
+        prev.category,
+        prev.score,
+        prev.prob_bilgi,
+        prev.prob_mizah,
+        prev.prob_ironi,
+        prev.prob_yakinma,
+        prev.classifier_provider,
+        edit.changeRatio
+      ]
+    );
+
+    await pool.query(
+      `UPDATE entries
+       SET content = ?,
+           content_hash = ?,
+           entry_date = ?,
+           revision_count = ?
+       WHERE entry_id = ?`,
+      [
+        edit.content,
+        edit.contentHash,
+        edit.date || prev.entry_date,
+        nextRevNo,
+        edit.entryId
+      ]
+    );
+  }
+
+  // 2) Yeni entry'ler + Anlamlı değişen (>=%15 fark) entry'ler: TEK BİR toplu AI çağrısı!
+  const needsAiBatch = [...brandNewEntries, ...significantEdits];
+  if (needsAiBatch.length > 0) {
+    const fallbackTitle = defaultTopicTitle || needsAiBatch[0].topicTitle || 'Ekşi Başlığı';
+    const decisionsMap = await classifier.classifyEntries(fallbackTitle, needsAiBatch);
+
+    if (brandNewEntries.length > 0) {
+      const insertValues = brandNewEntries.map((entry) => {
+        const dec = decisionsMap.get(entry.entryId);
+        return [
+          entry.entryId,
+          entry.internalTopicId,
+          entry.author,
+          entry.date,
+          entry.content,
+          entry.contentHash,
+          entry.permalink,
+          dec.category,
+          dec.score,
+          dec.probabilities.bilgi,
+          dec.probabilities.mizah,
+          dec.probabilities.ironi,
+          dec.probabilities.yakinma,
+          dec.provider,
+          0
+        ];
+      });
+
+      await pool.query(
+        `INSERT IGNORE INTO entries (
+           entry_id, topic_id, author, entry_date, content, content_hash, permalink,
+           category, score, prob_bilgi, prob_mizah, prob_ironi, prob_yakinma,
+           classifier_provider, revision_count
+         ) VALUES ?`,
+        [insertValues]
+      );
+    }
+
+    for (const edit of significantEdits) {
+      const prev = edit.existing;
+      const dec = decisionsMap.get(edit.entryId);
+      const nextRevNo = Number(prev.revision_count || 0) + 1;
+
+      await pool.query(
+        `INSERT INTO entry_revisions (
+           entry_id, topic_id, revision_no, previous_content, previous_content_hash,
+           previous_entry_date, previous_category, previous_score,
+           previous_prob_bilgi, previous_prob_mizah, previous_prob_ironi, previous_prob_yakinma,
+           previous_provider, change_ratio, reclassified
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+        [
+          edit.entryId,
+          prev.topic_id,
+          nextRevNo,
+          prev.content,
+          edit.prevHash,
+          prev.entry_date || '',
+          prev.category,
+          prev.score,
+          prev.prob_bilgi,
+          prev.prob_mizah,
+          prev.prob_ironi,
+          prev.prob_yakinma,
+          prev.classifier_provider,
+          edit.changeRatio
+        ]
+      );
+
+      await pool.query(
+        `UPDATE entries
+         SET content = ?,
+             content_hash = ?,
+             entry_date = ?,
+             category = ?,
+             score = ?,
+             prob_bilgi = ?,
+             prob_mizah = ?,
+             prob_ironi = ?,
+             prob_yakinma = ?,
+             classifier_provider = ?,
+             revision_count = ?
+         WHERE entry_id = ?`,
+        [
+          edit.content,
+          edit.contentHash,
+          edit.date || prev.entry_date,
+          dec.category,
+          dec.score,
+          dec.probabilities.bilgi,
+          dec.probabilities.mizah,
+          dec.probabilities.ironi,
+          dec.probabilities.yakinma,
+          dec.provider,
+          nextRevNo,
+          edit.entryId
+        ]
+      );
+    }
+  }
+
+  return {
+    newEntriesClassified: brandNewEntries.length,
+    cachedEntriesSkipped,
+    minorEditsUpdated: minorEdits.length,
+    significantEditsReclassified: significantEdits.length
   };
 }
 
@@ -198,61 +440,26 @@ async function upsertTopicAndClassifyEntries({
     }
   }
 
-  const uniqueIncoming = Array.from(validEntriesMap.values());
-  let cachedEntriesSkipped = 0;
-  let newEntriesClassified = 0;
+  const uniqueIncoming = Array.from(validEntriesMap.values()).map((e) => ({
+    ...e,
+    internalTopicId: topicRow.id,
+    topicTitle: title
+  }));
 
-  if (uniqueIncoming.length > 0) {
-    const incomingIds = uniqueIncoming.map((e) => e.entryId);
-    const [existingRows] = await pool.query(
-      `SELECT entry_id FROM entries WHERE entry_id IN (?)`,
-      [incomingIds]
-    );
-    const existingSet = new Set(existingRows.map((r) => Number(r.entry_id)));
-
-    const uncachedEntries = uniqueIncoming.filter((e) => !existingSet.has(e.entryId));
-    cachedEntriesSkipped = uniqueIncoming.length - uncachedEntries.length;
-
-    // YALNIZCA önbellekte olmayan entry varsa AI karar motorunu çağır!
-    if (uncachedEntries.length > 0) {
-      const decisionsMap = await classifier.classifyEntries(title, uncachedEntries);
-
-      const values = uncachedEntries.map((entry) => {
-        const dec = decisionsMap.get(entry.entryId);
-        return [
-          entry.entryId,
-          topicRow.id,
-          entry.author,
-          entry.date,
-          entry.content,
-          entry.permalink,
-          dec.category,
-          dec.score,
-          dec.probabilities.bilgi,
-          dec.probabilities.mizah,
-          dec.probabilities.ironi,
-          dec.probabilities.yakinma,
-          dec.provider
-        ];
-      });
-
-      await pool.query(
-        `INSERT IGNORE INTO entries (
-           entry_id, topic_id, author, entry_date, content, permalink,
-           category, score, prob_bilgi, prob_mizah, prob_ironi, prob_yakinma, classifier_provider
-         ) VALUES ?`,
-        [values]
-      );
-
-      newEntriesClassified = uncachedEntries.length;
-    }
-  }
+  const stats = await processIncomingEntriesWithRevisions({
+    pool,
+    incomingEntries: uniqueIncoming,
+    defaultTopicTitle: title,
+    classifier
+  });
 
   const updatedTopic = await recalculateTopicRatios(pool, topicRow.id);
   return {
     topic: updatedTopic,
-    newEntriesClassified,
-    cachedEntriesSkipped
+    newEntriesClassified: stats.newEntriesClassified,
+    cachedEntriesSkipped: stats.cachedEntriesSkipped,
+    minorEditsUpdated: stats.minorEditsUpdated,
+    significantEditsReclassified: stats.significantEditsReclassified
   };
 }
 
@@ -490,52 +697,18 @@ async function ingestBatchFromExtension(payload, { classifier = classifierServic
     }
   }
 
-  let newEntriesClassified = 0;
-  if (candidateEntries.length > 0) {
-    const uniqueByEntryId = new Map();
-    for (const ce of candidateEntries) {
-      if (!uniqueByEntryId.has(ce.entryId)) uniqueByEntryId.set(ce.entryId, ce);
-    }
-    const allIncoming = Array.from(uniqueByEntryId.values());
-    const [existingRows] = await pool.query(
-      `SELECT entry_id FROM entries WHERE entry_id IN (?)`,
-      [allIncoming.map((e) => e.entryId)]
-    );
-    const existingSet = new Set(existingRows.map((r) => Number(r.entry_id)));
-    const uncached = allIncoming.filter((e) => !existingSet.has(e.entryId));
-
-    if (uncached.length > 0) {
-      // Tüm başlıklardaki yeni entry'ler TEK BİR AI batch isteğinde sınıflandırılır!
-      const decisionsMap = await classifier.classifyEntries(uncached[0].topicTitle, uncached);
-      const values = uncached.map((entry) => {
-        const dec = decisionsMap.get(entry.entryId);
-        return [
-          entry.entryId,
-          entry.internalTopicId,
-          entry.author,
-          entry.date,
-          entry.content,
-          entry.permalink,
-          dec.category,
-          dec.score,
-          dec.probabilities.bilgi,
-          dec.probabilities.mizah,
-          dec.probabilities.ironi,
-          dec.probabilities.yakinma,
-          dec.provider
-        ];
-      });
-
-      await pool.query(
-        `INSERT IGNORE INTO entries (
-           entry_id, topic_id, author, entry_date, content, permalink,
-           category, score, prob_bilgi, prob_mizah, prob_ironi, prob_yakinma, classifier_provider
-         ) VALUES ?`,
-        [values]
-      );
-      newEntriesClassified = uncached.length;
-    }
+  const uniqueByEntryId = new Map();
+  for (const ce of candidateEntries) {
+    if (!uniqueByEntryId.has(ce.entryId)) uniqueByEntryId.set(ce.entryId, ce);
   }
+  const allIncoming = Array.from(uniqueByEntryId.values());
+
+  const stats = await processIncomingEntriesWithRevisions({
+    pool,
+    incomingEntries: allIncoming,
+    defaultTopicTitle: allIncoming[0]?.topicTitle || 'Ekşi Başlığı',
+    classifier
+  });
 
   const updatedTopics = [];
   for (const tRow of preparedTopics) {
@@ -546,7 +719,10 @@ async function ingestBatchFromExtension(payload, { classifier = classifierServic
   return {
     ok: true,
     topicsProcessed: updatedTopics.length,
-    newEntriesClassified,
+    newEntriesClassified: stats.newEntriesClassified,
+    cachedEntriesSkipped: stats.cachedEntriesSkipped,
+    minorEditsUpdated: stats.minorEditsUpdated,
+    significantEditsReclassified: stats.significantEditsReclassified,
     topics: updatedTopics
   };
 }
@@ -1005,6 +1181,57 @@ async function reclassifyTopic(topicIdentifier, { classifier = classifierService
   return task;
 }
 
+/**
+ * GET /api/entries/:entryId/revisions — Düzenlenmiş bir yorumun geçmiş sürümlerini ve AI puan farklarını döner.
+ */
+async function getEntryRevisions(entryIdParam) {
+  const pool = getPool();
+  const numericEntryId = Number(entryIdParam);
+  if (!Number.isInteger(numericEntryId) || numericEntryId <= 0) {
+    const err = new Error('Geçersiz entry kimliği.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const [entryRows] = await pool.query(`SELECT * FROM entries WHERE entry_id = ? LIMIT 1`, [
+    numericEntryId
+  ]);
+  if (!entryRows[0]) {
+    const err = new Error('Yorum bulunamadı.');
+    err.statusCode = 404;
+    throw err;
+  }
+
+  const [revRows] = await pool.query(
+    `SELECT * FROM entry_revisions WHERE entry_id = ? ORDER BY revision_no DESC, id DESC`,
+    [numericEntryId]
+  );
+
+  return {
+    ok: true,
+    entry: formatEntryRow(entryRows[0]),
+    revisions: revRows.map((r) => ({
+      id: Number(r.id),
+      entryId: Number(r.entry_id),
+      revisionNo: Number(r.revision_no),
+      previousContent: r.previous_content,
+      previousEntryDate: r.previous_entry_date,
+      previousCategory: r.previous_category,
+      previousScore: Number(r.previous_score),
+      previousProbabilities: {
+        bilgi: Number(r.previous_prob_bilgi),
+        mizah: Number(r.previous_prob_mizah),
+        ironi: Number(r.previous_prob_ironi),
+        yakinma: Number(r.previous_prob_yakinma)
+      },
+      previousProvider: r.previous_provider,
+      changeRatio: Number(r.change_ratio),
+      reclassified: Boolean(r.reclassified),
+      archivedAt: r.archived_at
+    }))
+  };
+}
+
 module.exports = {
   formatTopicRow,
   formatEntryRow,
@@ -1015,6 +1242,7 @@ module.exports = {
   ingestBatchFromExtension,
   listTopics,
   getTopicEntries,
+  getEntryRevisions,
   searchTopics,
   lookupTopics,
   reclassifyTopic

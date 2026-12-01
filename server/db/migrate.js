@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const mysql = require('mysql2/promise');
 const config = require('../config');
+const { computeContentHash } = require('../services/revisionUtils');
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -71,6 +72,38 @@ async function runMigrations({ silent = false, maxRetries = 12, retryDelayMs = 2
 
       for (const stmt of statements) {
         await conn.query(stmt);
+      }
+
+      // Mevcut veritabanlarında eksik olabilecek sürümleme sütunlarını kesintisiz (idempotent) ekle
+      const [colRows] = await conn.query(
+        `SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'entries'`,
+        [dbName]
+      );
+      const existingCols = new Set(colRows.map((r) => r.COLUMN_NAME));
+
+      if (!existingCols.has('content_hash')) {
+        await conn.query(`ALTER TABLE entries ADD COLUMN content_hash CHAR(64) NOT NULL DEFAULT '' AFTER content`);
+      }
+      if (!existingCols.has('revision_count')) {
+        await conn.query(
+          `ALTER TABLE entries ADD COLUMN revision_count INT UNSIGNED NOT NULL DEFAULT 0 AFTER classifier_provider`
+        );
+      }
+      if (!existingCols.has('updated_at')) {
+        await conn.query(
+          `ALTER TABLE entries ADD COLUMN updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP AFTER created_at`
+        );
+      }
+
+      // Önceden eklenmiş ama content_hash değeri boş olan kayıtları Node.js SHA-256 standardıyla doldur
+      const [unhashedRows] = await conn.query(
+        `SELECT id, content FROM entries WHERE content_hash = '' LIMIT 2000`
+      );
+      for (const row of unhashedRows) {
+        const hash = computeContentHash(row.content);
+        if (hash) {
+          await conn.query(`UPDATE entries SET content_hash = ? WHERE id = ?`, [hash, row.id]);
+        }
       }
 
       if (!silent) {
