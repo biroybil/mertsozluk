@@ -43,7 +43,11 @@ const config = {
     port: Number(process.env.DB_PORT || 3306),
     user: process.env.DB_USER || 'suzgec',
     password: process.env.DB_PASSWORD || 'suzgec_pass',
-    database: process.env.DB_NAME || 'suzgec_ai'
+    rootPassword: process.env.DB_ROOT_PASSWORD || 'suzgec_root_pass',
+    // Otomatik testler gerçek kullanıcı veritabanına (suzgec_ai) ASLA dokunmaz; ayrı suzgec_ai_test kullanır
+    database: isTestEnv
+      ? process.env.TEST_DB_NAME || `${process.env.DB_NAME || 'suzgec_ai'}_test`
+      : process.env.DB_NAME || 'suzgec_ai'
   },
   classifier: {
     // Otomatik test koşularında gerçek API kotasının asla harcanmaması için anahtar izole edilir

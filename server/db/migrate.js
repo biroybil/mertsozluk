@@ -33,6 +33,7 @@ async function runMigrations({ silent = false, maxRetries = 12, retryDelayMs = 2
           port: config.db.port,
           user: config.db.user,
           password: config.db.password,
+          allowPublicKeyRetrieval: true,
           charset: 'utf8mb4'
         });
         await conn.query(
@@ -48,12 +49,38 @@ async function runMigrations({ silent = false, maxRetries = 12, retryDelayMs = 2
           dbInitErr.code === 'ER_DBACCESS_DENIED_ERROR' ||
           dbInitErr.code === 'ER_SPECIFIC_ACCESS_DENIED_ERROR'
         ) {
+          // Test veritabanı (örn. suzgec_ai_test) ilk kez oluşturuluyorsa root ile oluşturup uygulama kullanıcısına yetki ver
+          if (config.db.rootPassword) {
+            let rootConn = null;
+            try {
+              rootConn = await mysql.createConnection({
+                host: config.db.host,
+                port: config.db.port,
+                user: 'root',
+                password: config.db.rootPassword,
+                allowPublicKeyRetrieval: true,
+                charset: 'utf8mb4'
+              });
+              const safeUser = String(config.db.user || 'suzgec').replace(/[^a-zA-Z0-9_]/g, '');
+              await rootConn.query(
+                `CREATE DATABASE IF NOT EXISTS \`${dbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_turkish_ci`
+              );
+              await rootConn.query(`GRANT ALL PRIVILEGES ON \`${dbName}\`.* TO '${safeUser}'@'%'`);
+              await rootConn.query(`FLUSH PRIVILEGES`);
+            } catch {
+              // root erişimi kısıtlıysa doğrudan mevcut veritabanına bağlanmayı dene
+            } finally {
+              if (rootConn) await rootConn.end().catch(() => {});
+            }
+          }
+
           conn = await mysql.createConnection({
             host: config.db.host,
             port: config.db.port,
             user: config.db.user,
             password: config.db.password,
             database: dbName,
+            allowPublicKeyRetrieval: true,
             charset: 'utf8mb4'
           });
         } else {

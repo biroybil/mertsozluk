@@ -1078,3 +1078,48 @@ body {
   white-space: pre-line;
 }
 
+/* Durum B: Ekşi Sözlük'te Ara & Süzgeç'e Otomatik Besle Kısayolları */
+.dropdown-eksi-search-btn {
+  width: 100%;
+  border: none;
+  border-top: 1px dashed var(--border);
+  background: var(--brand-soft);
+  color: var(--brand);
+  padding: 10px 14px;
+  font-size: 0.83rem;
+  font-weight: 600;
+  cursor: pointer;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+}
+
+.dropdown-eksi-search-btn:hover {
+  background: #dcfce7;
+}
+
+.external-search-box {
+  margin-top: 16px;
+  background: var(--surface);
+  border: 1px dashed #86efac;
+  border-radius: var(--radius);
+  padding: 16px 18px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.external-search-copy {
+  font-size: 0.86rem;
+  color: var(--text-muted);
+  flex: 1 1 320px;
+}
+
+.external-search-cta {
+  white-space: nowrap;
+}
+

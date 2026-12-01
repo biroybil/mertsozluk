@@ -63,6 +63,7 @@
     searchHeading: document.getElementById('search-heading'),
     searchSummary: document.getElementById('search-summary'),
     searchHighList: document.getElementById('search-high-list'),
+    searchExternalFallback: document.getElementById('search-external-fallback'),
     searchLowSection: document.getElementById('search-low-section'),
     toggleLowDensityBtn: document.getElementById('toggle-low-density-btn'),
     searchLowList: document.getElementById('search-low-list'),
@@ -177,6 +178,20 @@
       return `${base}/basliklar/gundem`;
     }
     return `${base}/basliklar/kanal/${encodeURIComponent(channelSlug)}`;
+  }
+
+  function buildEksiSearchUrl(rawQuery) {
+    const base = String(state.eksiBaseUrl || 'https://eksisozluk.com').replace(/\/+$/, '');
+    return `${base}/?q=${encodeURIComponent(String(rawQuery || '').trim())}`;
+  }
+
+  function openEksiSearchAndAwaitFeed(rawQuery) {
+    const cleanQ = String(rawQuery || '').trim();
+    if (!cleanQ) return;
+    hideDropdown();
+    el.searchInput.value = cleanQ;
+    openEksiPopup(buildEksiSearchUrl(cleanQ));
+    runFullSearch(cleanQ);
   }
 
   window.addEventListener('focus', () => {
@@ -410,8 +425,9 @@
     if (!hasAny) {
       const empty = document.createElement('div');
       empty.className = 'dropdown-notice';
-      empty.textContent = `"${q}" için eşleşen başlık bulunamadı.`;
+      empty.textContent = `"${q}" yerel Süzgeç havuzunda henüz bulunmuyor.`;
       el.searchDropdown.appendChild(empty);
+      el.searchDropdown.appendChild(createDropdownExternalSearchBtn(q));
       el.searchDropdown.classList.remove('hidden');
       return;
     }
@@ -438,7 +454,28 @@
       el.searchDropdown.appendChild(createDropdownRow(t, false));
     });
 
+    // Durum B: <2 yüksek bilgi yoğunluklu sonuç varsa Ekşi Sözlük'te doğrudan arayıp besleme kısayolu sun
+    if (data.highDensity.length < 2) {
+      el.searchDropdown.appendChild(createDropdownExternalSearchBtn(q));
+    }
+
     el.searchDropdown.classList.remove('hidden');
+  }
+
+  function createDropdownExternalSearchBtn(queryText) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'dropdown-eksi-search-btn';
+    btn.dataset.externalQuery = queryText;
+    btn.innerHTML = `
+      <span>Ekşi Sözlük'te <strong>"${escapeHtml(queryText)}"</strong> Ara &amp; Süzgeç'e Besle</span>
+      <span>↗</span>
+    `;
+    btn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      openEksiSearchAndAwaitFeed(queryText);
+    });
+    return btn;
   }
 
   async function runFullSearch(rawQuery) {
@@ -467,6 +504,34 @@
     data.highDensity.forEach((t) => {
       el.searchHighList.appendChild(createHighDensityTopicCard(t));
     });
+
+    // Durum B: <2 yüksek yoğunluklu sonuç varsa Ekşi Sözlük'te doğrudan arayıp otomatik besleme kutusu göster
+    if (el.searchExternalFallback) {
+      if (data.highDensity.length < 2) {
+        const totalLocal = data.highDensity.length + data.lowDensity.length;
+        const helperCopy =
+          totalLocal === 0
+            ? `"${escapeHtml(data.query)}" henüz yerel Süzgeç havuzuna girmemiş (daha önce ziyaret edilmemiş). Aşağıdaki düğmeyle başlığı Ekşi Sözlük'te açtığınız anda eklenti yorumları okuyup Süzgeç'e besler.`
+            : `Aradığınız başlık henüz ziyaret edilmediyse doğrudan Ekşi Sözlük'te açıp Süzgeç'e otomatik besleyebilirsiniz.`;
+
+        el.searchExternalFallback.innerHTML = `
+          <div class="external-search-copy">${helperCopy}</div>
+          <button type="button" class="btn btn-eksi external-search-cta">
+            Ekşi Sözlük'te "${escapeHtml(data.query)}" Başlığını Aç &amp; Otomatik Besle ↗
+          </button>
+        `;
+        const ctaBtn = el.searchExternalFallback.querySelector('.external-search-cta');
+        if (ctaBtn) {
+          ctaBtn.addEventListener('click', () => {
+            openEksiPopup(buildEksiSearchUrl(data.query));
+          });
+        }
+        el.searchExternalFallback.classList.remove('hidden');
+      } else {
+        el.searchExternalFallback.classList.add('hidden');
+        el.searchExternalFallback.innerHTML = '';
+      }
+    }
 
     // Aşağı Ok Kuralı: >=3 yüksek sonuçta gizli; 0-2 yüksek sonuçta varsayılan olarak kapalı!
     if (data.showLowDensityToggle && data.lowDensity.length > 0) {

@@ -532,4 +532,57 @@ describe('FAZ 5 — Kullanıcı Kabul Testi (E2E UAT): Tam Yaşam Döngüsü Do�
     assert.equal(callsAfterReads - callsBeforeReads, 0, 'Kanal, arama ve okuyucu sorguları SIFIR AI isteği harcamalı');
     assert.ok(totalReadMs < 150, `3 ardışık MySQL okuma/arama/filtreleme toplamı <150ms olmalı (ölçülen: ${totalReadMs.toFixed(2)}ms)`);
   });
+
+  it('UAT-8: Test veritabanı yalıtımı (suzgec_ai_test) ve Durum B (Ekşi Sözlükte Ara & Otomatik Besle) doğrulanmalı', async () => {
+    const config = require('../server/config');
+    assert.equal(config.db.database, 'suzgec_ai_test', 'Test ortamı gerçek suzgec_ai veritabanından tamamen yalıtılmış olmalı');
+
+    const rawHtml = await (await fetch(`${apiUrl}/`)).text();
+    const appJsCode = await (await fetch(`${apiUrl}/app.js`)).text();
+    const inlineHtml = rawHtml.replace('<script src="/app.js"></script>', '');
+
+    let openedPopupUrl = null;
+    let openedPopupName = null;
+
+    const webDom = new JSDOM(inlineHtml, {
+      url: `${apiUrl}/`,
+      runScripts: 'dangerously',
+      pretendToBeVisual: true,
+      beforeParse(win) {
+        win.fetch = (input, init) => {
+          const u = typeof input === 'string' && input.startsWith('/') ? `${apiUrl}${input}` : input;
+          return fetch(u, init);
+        };
+        win.open = (targetUrl, targetName) => {
+          openedPopupUrl = targetUrl;
+          openedPopupName = targetName;
+          return { closed: false, close() { this.closed = true; } };
+        };
+      }
+    });
+
+    webDom.window.eval(appJsCode);
+    await webDom.window.__suzgecApp.ready;
+
+    // 1) Henüz ziyaret edilmemiş bir başlık yazıldığında dropdown içinde Durum B kısayolu görünmeli
+    await webDom.window.__suzgecApp.runDropdownSearch('kuantum kriptografi protokolleri');
+    const dropExternalBtn = webDom.window.document.querySelector('.dropdown-eksi-search-btn');
+    assert.ok(dropExternalBtn, 'Dropdown altında Ekşi Sözlükte Ara & Besle düğmesi görünmeli');
+
+    // 2) Tıklandığında senkron window.open("eksiPencere") ile /?q=... adresini açmalı ve Tam Arama ekranına geçmeli
+    dropExternalBtn.click();
+    await new Promise((r) => setTimeout(r, 60));
+
+    assert.equal(openedPopupName, 'eksiPencere');
+    assert.match(openedPopupUrl, /\/\?q=kuantum%20kriptografi%20protokolleri$/);
+
+    const fullExternalBox = webDom.window.document.getElementById('search-external-fallback');
+    assert.equal(fullExternalBox.classList.contains('hidden'), false, 'Tam arama ekranında da Durum B kutusu görünür olmalı');
+
+    // 3) >=2 yüksek bilgi yoğunluklu sonuç olan aramada ("mimari") Durum B kutusu gizlenmeli
+    await webDom.window.__suzgecApp.runFullSearch('mimari');
+    assert.equal(fullExternalBox.classList.contains('hidden'), true, '>=2 yüksek yoğunluklu sonuçta dış arama kutusu gizlenmeli');
+
+    webDom.window.close();
+  });
 });

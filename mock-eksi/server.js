@@ -22,8 +22,15 @@ function createMockEksiApp() {
     });
   });
 
-  app.get('/', (_req, res) => {
-    res.redirect(302, '/basliklar/gundem');
+  app.get('/', (req, res) => {
+    const q = String(req.query.q || '').trim().toLocaleLowerCase('tr-TR');
+    if (q) {
+      const matched = TOPICS.find((t) => t.title.toLocaleLowerCase('tr-TR').includes(q));
+      if (matched) {
+        return res.redirect(302, `/${matched.slug}--${matched.eksiTopicId}`);
+      }
+    }
+    return res.redirect(302, '/basliklar/gundem');
   });
 
   app.get('/basliklar/gundem', (_req, res) => {
