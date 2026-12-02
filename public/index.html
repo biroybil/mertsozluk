@@ -44,10 +44,10 @@
             Gerçek
           </button>
         </div>
-        <button id="classifier-badge" type="button" class="engine-badge engine-badge-btn" data-provider="loading" title="Karar Motoru & Kendi API Anahtarım (BYOK) Ayarları">
+        <button id="classifier-badge" type="button" class="engine-badge engine-badge-btn" data-provider="loading" title="Karar Motoru Durumu">
           <span class="engine-dot"></span>
           <span id="classifier-badge-text">Motor: ...</span>
-          <span class="gear-icon" aria-hidden="true">⚙</span>
+          <span id="classifier-gear-icon" class="gear-icon" aria-hidden="true">⚙</span>
         </button>
         <button id="sync-channel-btn" type="button" class="btn btn-secondary">Kanalı Yenile</button>
       </div>
@@ -55,7 +55,19 @@
   </header>
 
   <nav id="channel-nav" class="channel-bar" aria-label="Ekşi Kanalları">
-    <div id="channel-list" class="channel-list"></div>
+    <div class="channel-bar-inner">
+      <button
+        id="yogun-channel-btn"
+        type="button"
+        class="yogun-btn"
+        data-channel="yogun"
+        title="Tüm kanallardan %50 ve üzeri bilgi yoğunluklu başlıklar"
+      >
+        #yoğun
+      </button>
+      <span class="channel-bar-sep" aria-hidden="true"></span>
+      <div id="channel-list" class="channel-list"></div>
+    </div>
   </nav>
 
   <main class="main-container">
@@ -69,7 +81,7 @@
       <div class="section-header">
         <div>
           <h1 id="feed-title" class="section-title">#gündem</h1>
-          <p class="section-subtitle">
+          <p id="feed-subtitle" class="section-subtitle">
             Yalnızca geliştirici / bilgilendirici yoğunluğu <strong>%50 ve üzeri</strong> olan başlıklar listelenir. Yeni entry eklenmez; yalnızca Ekşi Sözlük entry'leri süzülür.
           </p>
         </div>
@@ -192,49 +204,30 @@
     </div>
   </div>
 
-  <!-- CANLI MOD, GEMINI SYSTEM-1 & KENDİ API ANAHTARIM (BYOK) AYAR MODALI -->
+  <!-- CANLI MOD VE KARAR MOTORU BİLGİ / YEREL AYAR MODALI -->
   <div id="runtime-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="runtime-modal-title">
     <div class="modal-card">
       <div class="modal-head">
         <div>
-          <h2 id="runtime-modal-title">Karar Motoru &amp; API Anahtarı Ayarları</h2>
+          <h2 id="runtime-modal-title">Karar Motoru Bilgisi &amp; Ayarları</h2>
           <p id="runtime-modal-sub" class="modal-sub">
-            Kendi Google AI Studio (Gemini) API anahtarınızı güvenle kullanabilir veya yerel geliştirme ayarlarını yönetebilirsiniz.
+            Karar motoru durumunu görüntüleyebilir veya yerel geliştirme ayarlarını yönetebilirsiniz.
           </p>
         </div>
         <button id="close-runtime-modal-btn" type="button" class="modal-close-btn" aria-label="Kapat">✕</button>
       </div>
 
       <div class="modal-body">
-        <!-- HER ORTAMDA AÇIK: KULLANICIYA ÖZEL BYOK API ANAHTARI -->
-        <div class="byok-box">
-          <div class="byok-head">
-            <strong>Kendi Gemini API Anahtarım (İsteğe Bağlı — BYOK)</strong>
-            <span id="byok-status-pill" class="byok-pill">Sunucu API'si Aktif</span>
-          </div>
-          <p class="field-hint" style="margin: 4px 0 8px;">
-            Kendi Google AI Studio anahtarınızı girerseniz sunucu kotasına takılmazsınız. Anahtarınız <strong>yalnızca bu tarayıcıda</strong> tutulur; sunucuya veya veritabanına asla kaydedilmez.
+        <!-- CANLI ÜRETİMDE BİLGİLENDİRME: KENDİ API ANAHTARI YALNIZCA CHROME EKLENTİSİNDEN EKLENİR -->
+        <div id="ext-byok-info-box" class="ext-info-box hidden">
+          <strong>Kendi Gemini API Anahtarınızı Kullanmak İster misiniz?</strong>
+          <p class="field-hint" style="margin: 6px 0 0;">
+            Kişisel Google AI Studio (Gemini) anahtarınızı yalnızca tarayıcınızdaki <strong>Mert Sözlük Chrome Eklentisi</strong> penceresinden ekleyip test edebilirsiniz. Anahtarınız yalnızca tarayıcınızda saklanır; sunucuya veya veritabanına asla kaydedilmez.
           </p>
-          <div class="byok-input-row">
-            <input
-              id="byok-gemini-key"
-              type="password"
-              class="field-input"
-              placeholder="AIzaSy... veya AQ... (Kendi Gemini API anahtarınız)"
-              aria-label="Kendi Gemini API anahtarınız"
-              autocomplete="off"
-            />
-          </div>
-          <div class="byok-actions">
-            <button id="byok-test-btn" type="button" class="btn btn-secondary">Anahtarımı Test Et</button>
-            <button id="byok-save-btn" type="button" class="btn btn-eksi">Tarayıcıda Kaydet</button>
-            <button id="byok-clear-btn" type="button" class="btn btn-secondary">Temizle</button>
-          </div>
         </div>
 
         <!-- YALNIZCA YEREL GELİŞTİRME ORTAMINDA GÖRÜNEN SUNUCU YÖNETİMİ -->
         <div id="server-runtime-section">
-          <hr class="modal-divider" />
           <div class="form-field">
             <label class="field-label" for="rt-classifier-select">1. Sunucu Karar Motoru (Yerel Test)</label>
             <select id="rt-classifier-select" class="field-input">

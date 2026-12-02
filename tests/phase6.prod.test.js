@@ -265,4 +265,126 @@ describe('FAZ 6 — Mert Sözlük Üretim Güvenliği, Supabase (PG) Adaptörü,
     assert.equal(extracted.entries[0].entryId, 555444333);
     dom.window.close();
   });
+
+  it('Kanal düzeltmesi: #hidden-channels menüsü yok sayılmalı, gerçek #topic-channels çoklu kanalları #yoğun ve ilgili kanallarda görünmeli', async () => {
+    // Gerçek Ekşi DOM yapısı: üstte #hidden-channels (ilk link #teknoloji), içeride başlığın kendi kanalı #spor + #bilim
+    const realEksiTopicHtml = `
+      <!doctype html><html><body>
+        <header>
+          <ul id="hidden-channels">
+            <li><a href="/basliklar/kanal/teknoloji">#teknoloji</a></li>
+            <li><a href="/basliklar/kanal/ekonomi">#ekonomi</a></li>
+          </ul>
+        </header>
+        <main>
+          <h1 id="title" data-id="991234" data-slug="spor-fizyolojisi" data-title="spor fizyolojisi">
+            <a href="/spor-fizyolojisi--991234"><span itemprop="name">spor fizyolojisi</span></a>
+          </h1>
+          <section id="topic-channels">
+            <ul>
+              <li><a href="/basliklar/kanal/spor">#spor</a></li>
+              <li><a href="/basliklar/kanal/sa%C4%9Fl%C4%B1k">#sağlık</a></li>
+            </ul>
+          </section>
+          <ul id="entry-item-list">
+            <li data-id="99123401" data-author="fizyolog">
+              <div class="content">Temel prensip olarak laktat eşiği ve aerobik kapasite optimizasyonu ölçülebilir parametrelerle akademik yayınlar ışığında planlanır.</div>
+              <footer><a class="entry-date" href="/entry/99123401">02.12.2026 20:15</a><a class="entry-author">fizyolog</a></footer>
+            </li>
+          </ul>
+        </main>
+      </body></html>
+    `;
+
+    const topicUrl = `${mockEksiUrl}/spor-fizyolojisi--991234`;
+    const dom = new JSDOM(realEksiTopicHtml, { url: topicUrl });
+    dom.window.SuzgecSelectors = extSelectors;
+    const extracted = extContent.extractTopicFromDom(dom.window.document, topicUrl);
+    dom.window.close();
+
+    assert.ok(extracted);
+    assert.equal(extracted.channel, 'spor', '#hidden-channels içindeki teknoloji yerine gerçek #spor seçilmeli');
+    assert.deepEqual(extracted.channels, ['spor', 'saglik'], 'Çoklu kanallar Türkçe normalizasyonla çıkarılmalı');
+
+    // Önce yanlışlıkla 'teknoloji' olarak gelmiş gibi kaydet, sonra gerçek çıkarımla tekrar besle
+    const fakeKey = 'AIzaSyChannelCorrectionTestKey123';
+    const wrongIngest = await fetch(`${prodApiUrl}/api/ingest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-User-Gemini-Key': fakeKey },
+      body: JSON.stringify({ ...extracted, channel: 'teknoloji', channels: ['teknoloji'] })
+    });
+    assert.equal(wrongIngest.status, 200);
+
+    const correctedIngest = await fetch(`${prodApiUrl}/api/ingest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-User-Gemini-Key': fakeKey },
+      body: JSON.stringify(extracted)
+    });
+    assert.equal(correctedIngest.status, 200);
+
+    // #spor ve #saglik kanallarında ve #yogun görünümünde görünmeli; #teknoloji'den temizlenmiş olmalı!
+    const sporList = await (await fetch(`${prodApiUrl}/api/topics?channel=spor&minInfoRatio=0.5`)).json();
+    const saglikList = await (await fetch(`${prodApiUrl}/api/topics?channel=saglik&minInfoRatio=0.5`)).json();
+    const yogunList = await (await fetch(`${prodApiUrl}/api/topics?channel=yogun&minInfoRatio=0.5`)).json();
+    const tekList = await (await fetch(`${prodApiUrl}/api/topics?channel=teknoloji&minInfoRatio=0.5`)).json();
+
+    assert.ok(sporList.topics.some((t) => t.eksiTopicId === 991234), '#spor kanalında görünmeli');
+    assert.ok(saglikList.topics.some((t) => t.eksiTopicId === 991234), '#saglik kanalında görünmeli');
+    assert.ok(yogunList.topics.some((t) => t.eksiTopicId === 991234), '#yoğun sayfasında görünmeli');
+    assert.equal(
+      tekList.topics.some((t) => t.eksiTopicId === 991234),
+      false,
+      'Eski yanlış #teknoloji kaydı temizlenmiş olmalı'
+    );
+  });
+
+  it('BYOK Sertleştirme: geçersiz ASCII dışı anahtar reddedilmeli ve bozuk BYOK anahtarında sunucu gerçek adaptörü öncelikli yedek olmalı', async () => {
+    assert.equal(extBackground.isValidAsciiApiKey('AIzaSyValidKey1234567890'), true);
+    assert.equal(extBackground.isValidAsciiApiKey('anahtarım: AIzaSy123'), false);
+    assert.equal(extBackground.isValidAsciiApiKey('kisa'), false);
+
+    // Sunucu tarafında çalışan gerçek bir adaptör varken bozuk kullanıcı anahtarı geldiğinde 'mock' yerine sunucu adaptörüne düşmeli
+    const svc = new ClassifierService({ requestedProvider: 'mock' });
+    let serverFallbackCalled = false;
+    svc.adapter = {
+      name: 'gemini',
+      model: 'gemini-3.5-flash-lite',
+      async classifyBatch(_title, entries) {
+        serverFallbackCalled = true;
+        const m = new Map();
+        for (const e of entries) {
+          m.set(Number(e.entryId), {
+            category: 'bilgi',
+            score: 8,
+            probabilities: { bilgi: 0.85, mizah: 0.05, ironi: 0.05, yakinma: 0.05 },
+            provider: 'gemini'
+          });
+        }
+        return m;
+      }
+    };
+
+    const origFetch = global.fetch;
+    global.fetch = async () => ({
+      ok: false,
+      status: 400,
+      async text() {
+        return 'API key not valid. key=SECRET_USER_KEY_XYZ';
+      }
+    });
+
+    try {
+      const resMap = await svc.classifyEntries(
+        'test başlığı',
+        [{ entryId: 12345, content: 'Teknik analiz içeriği.' }],
+        { overrideApiKey: 'AIzaSyBrokenUserKey12345' }
+      );
+      assert.equal(serverFallbackCalled, true, 'Bozuk BYOK anahtarında mock yerine sunucu Gemini adaptörü devreye girmeli');
+      assert.equal(resMap.get(12345).provider, 'gemini');
+      assert.ok(resMap.byokFallbackError, 'Eklentiye iletilmek üzere byokFallbackError üretilmeli');
+      assert.equal(resMap.byokFallbackError.includes('AIzaSyBrokenUserKey12345'), false, 'Anahtar uyarı metnine sızmamalı');
+    } finally {
+      global.fetch = origFetch;
+    }
+  });
 });

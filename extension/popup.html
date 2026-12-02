@@ -147,6 +147,8 @@
       background: #15803d;
       color: #fff;
     }
+    .msg-ok { color: #15803d; font-weight: 600; }
+    .msg-err { color: #b91c1c; font-weight: 600; }
   </style>
 </head>
 <body>
@@ -196,9 +198,11 @@
       aria-label="Kendi Gemini API anahtarınız"
     />
     <div class="btn-row">
-      <button id="save-byok-btn" type="button" class="btn-mini primary">Anahtarı Kaydet</button>
+      <button id="test-byok-btn" type="button" class="btn-mini">Test Et</button>
+      <button id="save-byok-btn" type="button" class="btn-mini primary">Kaydet</button>
       <button id="clear-byok-btn" type="button" class="btn-mini">Temizle</button>
     </div>
+    <div id="byok-msg" class="sub"></div>
     <div class="sub">
       Yalnızca tarayıcınızda saklanır; sunucu kotasını tüketmeden kendi anahtarınızla sınıflandırır.
     </div>

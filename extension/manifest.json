@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Mert Sözlük — Pasif Ekşi Sözlük System-1 Köprüsü",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Ekşi Sözlük sayfalarına sıfır arka plan isteği atarak açık DOM verisini Mert Sözlük System-1 karar motoruna iletir ve sol sütunda canlı Bilgi oranı rozeti gösterir.",
   "permissions": [
     "storage"

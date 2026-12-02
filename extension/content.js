@@ -60,26 +60,104 @@
     return (h >>> 0).toString(36);
   }
 
-  function detectChannel(doc, pageUrl) {
-    const { SELECTORS } = getSelectorsLib();
+  function normalizeChannelSlug(raw) {
+    let text = String(raw || '').trim();
     try {
-      const pathname = new URL(pageUrl).pathname.toLowerCase();
-      const urlChMatch = pathname.match(/^\/basliklar\/kanal\/([a-z0-9-]+)/i);
+      text = decodeURIComponent(text);
+    } catch {
+      // ignore malformed URI sequence
+    }
+    return text
+      .toLocaleLowerCase('tr-TR')
+      .replace(/ğ/g, 'g')
+      .replace(/ü/g, 'u')
+      .replace(/ş/g, 's')
+      .replace(/ı/g, 'i')
+      .replace(/ö/g, 'o')
+      .replace(/ç/g, 'c')
+      .replace(/^#+/, '')
+      .replace(/[^a-z0-9-]/g, '')
+      .trim();
+  }
+
+  function extractChannelFromAnchor(anchorEl) {
+    if (!anchorEl) return '';
+    // #hidden-channels tüm Ekşi kanallarının genel açılır menüsüdür; başlığın kanalı değildir!
+    if (
+      typeof anchorEl.closest === 'function' &&
+      anchorEl.closest('#hidden-channels, #top-navigation, #options-dropdown')
+    ) {
+      return '';
+    }
+    const dataCh = normalizeChannelSlug(anchorEl.getAttribute('data-channel'));
+    if (dataCh) return dataCh;
+
+    const href = anchorEl.getAttribute('href') || '';
+    const kanalMatch = href.match(/\/basliklar\/kanal\/([^/?#]+)/i);
+    if (kanalMatch) {
+      return normalizeChannelSlug(kanalMatch[1]);
+    }
+    if (/\/basliklar\/gundem(?:[/?#]|$)/i.test(href)) {
+      return 'gundem';
+    }
+    return '';
+  }
+
+  function detectChannels(doc, pageUrl, scopeEl = null) {
+    const { SELECTORS } = getSelectorsLib();
+    const found = [];
+    const addSlug = (raw) => {
+      const slug = normalizeChannelSlug(raw);
+      if (slug && !found.includes(slug)) {
+        found.push(slug);
+      }
+    };
+
+    // 1) Önce başlığa ait gerçek kanalları (#topic-channels) oku
+    const channelRoot = scopeEl || doc;
+    if (channelRoot && typeof channelRoot.querySelectorAll === 'function') {
+      const topicChSelector =
+        SELECTORS.topicChannelLinks || '#topic-channels a[href*="/basliklar/kanal/"]';
+      const topicChLinks = channelRoot.querySelectorAll(topicChSelector);
+      for (let i = 0; i < topicChLinks.length; i += 1) {
+        const slug = extractChannelFromAnchor(topicChLinks[i]);
+        if (slug) addSlug(slug);
+      }
+    }
+
+    // 2) Sayfa URL'si doğrudan bir kanal sayfasıysa (/basliklar/kanal/<slug>) ekle
+    try {
+      const pathname = new URL(pageUrl).pathname;
+      const urlChMatch = pathname.match(/^\/basliklar\/kanal\/([^/?#]+)/i);
       if (urlChMatch) {
-        return urlChMatch[1].toLowerCase();
+        addSlug(urlChMatch[1]);
+      } else if (/^\/basliklar\/gundem(?:\/|$)/i.test(pathname)) {
+        addSlug('gundem');
       }
     } catch {
       // ignore relative URL parse errors
     }
 
-    const activeNav = doc.querySelector(SELECTORS.activeChannelNav);
-    let channel = (activeNav?.getAttribute('data-channel') || '').toLowerCase().trim();
-    if (!channel && activeNav) {
-      const navHref = activeNav.getAttribute('href') || '';
-      const chMatch = navHref.match(/\/basliklar\/kanal\/([a-z0-9-]+)/i);
-      if (chMatch) channel = chMatch[1].toLowerCase();
+    // 3) Üst kanal navigasyonundaki aktif sekme (yalnızca #hidden-channels hariç)
+    if (doc && typeof doc.querySelector === 'function') {
+      const activeNav = doc.querySelector(SELECTORS.activeChannelNav);
+      const navSlug = extractChannelFromAnchor(activeNav);
+      if (navSlug) addSlug(navSlug);
     }
-    return channel || 'gundem';
+
+    if (found.length === 0) {
+      return { channel: 'gundem', channels: ['gundem'] };
+    }
+
+    const specificChannel = found.find((slug) => slug !== 'gundem');
+    return {
+      channel: specificChannel || found[0],
+      channels: found
+    };
+  }
+
+  function detectChannel(doc, pageUrl) {
+    return detectChannels(doc, pageUrl).channel;
   }
 
   function extractHeaderMeta(headerEl, fallbackUrl) {
@@ -172,7 +250,7 @@
     const topicMeta = extractHeaderMeta(headerEl, pageUrl);
     if (!topicMeta) return null;
 
-    const channel = detectChannel(doc, pageUrl);
+    const detected = detectChannels(doc, pageUrl);
     const origin = resolveOrigin(pageUrl);
     const entries = extractEntriesWithin(doc, origin, MAX_ENTRIES_PER_INGEST);
 
@@ -182,7 +260,8 @@
 
     return {
       url: pageUrl,
-      channel,
+      channel: detected.channel,
+      channels: detected.channels,
       topic: topicMeta,
       entries
     };
@@ -203,7 +282,7 @@
       return null;
     }
 
-    const channel = detectChannel(doc, pageUrl);
+    const pageDetected = detectChannels(doc, pageUrl);
     const origin = resolveOrigin(pageUrl);
     const topics = [];
     let remainingBudget = MAX_ENTRIES_PER_INGEST;
@@ -217,10 +296,18 @@
       const entries = extractEntriesWithin(block, origin, remainingBudget);
       if (entries.length === 0) continue;
 
+      const blockDetected = detectChannels(doc, pageUrl, block);
+      const mergedChannels = Array.from(
+        new Set([...blockDetected.channels, ...pageDetected.channels])
+      );
+      const itemChannel =
+        mergedChannels.find((slug) => slug !== 'gundem') || mergedChannels[0] || 'gundem';
+
       remainingBudget -= entries.length;
       topics.push({
         topic: topicMeta,
-        channel,
+        channel: itemChannel,
+        channels: mergedChannels,
         entries
       });
     }
@@ -231,7 +318,8 @@
 
     return {
       url: pageUrl,
-      channel,
+      channel: pageDetected.channel,
+      channels: pageDetected.channels,
       topics
     };
   }
@@ -536,6 +624,7 @@
     MAX_TOPICS_PER_BATCH,
     MAX_LOOKUP_IDS,
     MAX_OBSERVER_LOOKUPS_PER_PAGE,
+    detectChannels,
     extractTopicFromDom,
     extractStreamBatchFromDom,
     extractSidebarTopicsFromDom,

@@ -31,37 +31,13 @@
     runtime: null
   };
 
-  const USER_GEMINI_KEY_STORAGE = 'mert_sozluk_user_gemini_key';
-
-  function getUserGeminiKey() {
-    try {
-      return (window.localStorage && window.localStorage.getItem(USER_GEMINI_KEY_STORAGE)) || '';
-    } catch {
-      return '';
+  // Eski sürümden kalma web tarafı BYOK anahtarı varsa temizle (artık yalnızca Chrome eklentisinde tutulur)
+  try {
+    if (window.localStorage) {
+      window.localStorage.removeItem('mert_sozluk_user_gemini_key');
     }
-  }
-
-  function setUserGeminiKey(keyVal) {
-    const clean = String(keyVal || '').trim();
-    try {
-      if (!window.localStorage) return;
-      if (clean) {
-        window.localStorage.setItem(USER_GEMINI_KEY_STORAGE, clean);
-      } else {
-        window.localStorage.removeItem(USER_GEMINI_KEY_STORAGE);
-      }
-    } catch {
-      // ignore storage errors in private mode
-    }
-  }
-
-  function buildUserKeyHeaders(extraHeaders = {}) {
-    const headers = { ...extraHeaders };
-    const userKey = getUserGeminiKey();
-    if (userKey) {
-      headers['X-User-Gemini-Key'] = userKey;
-    }
-    return headers;
+  } catch {
+    // ignore
   }
 
   function looksLikeEntryQuery(rawInput) {
@@ -89,13 +65,16 @@
     presetRealBtn: document.getElementById('preset-real-btn'),
     classifierBadge: document.getElementById('classifier-badge'),
     classifierBadgeText: document.getElementById('classifier-badge-text'),
+    classifierGearIcon: document.getElementById('classifier-gear-icon'),
     syncChannelBtn: document.getElementById('sync-channel-btn'),
+    yogunChannelBtn: document.getElementById('yogun-channel-btn'),
     channelList: document.getElementById('channel-list'),
     popupBanner: document.getElementById('popup-status-banner'),
     closePopupNowBtn: document.getElementById('close-popup-now-btn'),
 
     feedView: document.getElementById('feed-view'),
     feedTitle: document.getElementById('feed-title'),
+    feedSubtitle: document.getElementById('feed-subtitle'),
     feedCount: document.getElementById('feed-count'),
     feedList: document.getElementById('feed-list'),
 
@@ -135,11 +114,7 @@
     runtimeModal: document.getElementById('runtime-modal'),
     runtimeModalSub: document.getElementById('runtime-modal-sub'),
     closeRuntimeModalBtn: document.getElementById('close-runtime-modal-btn'),
-    byokGeminiKey: document.getElementById('byok-gemini-key'),
-    byokStatusPill: document.getElementById('byok-status-pill'),
-    byokTestBtn: document.getElementById('byok-test-btn'),
-    byokSaveBtn: document.getElementById('byok-save-btn'),
-    byokClearBtn: document.getElementById('byok-clear-btn'),
+    extByokInfoBox: document.getElementById('ext-byok-info-box'),
     serverRuntimeSection: document.getElementById('server-runtime-section'),
     serverRuntimeFooter: document.getElementById('server-runtime-footer'),
     rtClassifierSelect: document.getElementById('rt-classifier-select'),
@@ -226,12 +201,12 @@
 
   function isMockSourceActive() {
     const base = String(state.eksiBaseUrl || '').toLowerCase();
-    return !base || base.includes('localhost:4000') || base.includes('127.0.0.1:4000');
+    return !base || base.includes('localhost') || base.includes('127.0.0.1');
   }
 
   function buildRealChannelUrl(channelSlug) {
     const base = String(state.eksiBaseUrl || 'https://eksisozluk.com').replace(/\/+$/, '');
-    if (!channelSlug || channelSlug === 'gundem') {
+    if (!channelSlug || channelSlug === 'gundem' || channelSlug === 'yogun') {
       return `${base}/basliklar/gundem`;
     }
     return `${base}/basliklar/kanal/${encodeURIComponent(channelSlug)}`;
@@ -280,27 +255,23 @@
     el.searchDropdown.innerHTML = '';
   }
 
-  function syncByokBadgeUI() {
-    const hasUserKey = Boolean(getUserGeminiKey());
-    if (el.byokStatusPill) {
-      el.byokStatusPill.textContent = hasUserKey ? 'Kendi Anahtarın Aktif' : "Sunucu API'si Aktif";
-      el.byokStatusPill.classList.toggle('active', hasUserKey);
-    }
-  }
-
   // ==================== DURUM, MOD ANAHTARI VE KANALLAR ====================
   function applyStatusToHeader(data) {
     state.eksiBaseUrl = data.eksiBaseUrl || state.eksiBaseUrl;
-    const hasUserKey = Boolean(getUserGeminiKey());
-    const activeProv = hasUserKey ? 'gemini' : data.classifier?.activeProvider || 'mock';
+    const isProd = Boolean(data.isProduction);
+    const activeProv = data.classifier?.activeProvider || 'mock';
     const label = PROVIDER_LABELS[activeProv] || activeProv.toUpperCase();
     el.classifierBadge.setAttribute('data-provider', activeProv);
-    el.classifierBadgeText.textContent = hasUserKey
-      ? 'Karar Motoru: Gemini (BYOK)'
-      : `Karar Motoru: ${label}`;
+    el.classifierBadgeText.textContent = `Karar Motoru: ${label}`;
 
+    if (el.classifierGearIcon) {
+      el.classifierGearIcon.classList.toggle('hidden', isProd);
+    }
     if (el.presetSwitchGroup) {
-      el.presetSwitchGroup.classList.toggle('hidden', Boolean(data.isProduction));
+      el.presetSwitchGroup.classList.toggle('hidden', isProd);
+    }
+    if (el.reclassifyTopicBtn) {
+      el.reclassifyTopicBtn.classList.toggle('hidden', isProd);
     }
 
     const preset = data.preset || (activeProv === 'mock' ? 'mock' : 'real');
@@ -316,7 +287,6 @@
         ? 'Kanalı Yenile'
         : "Ekşi'de Kanalı Aç & Besle ↗";
     }
-    syncByokBadgeUI();
   }
 
   async function loadStatusAndChannels() {
@@ -328,10 +298,16 @@
     state.runtime = data;
     applyStatusToHeader(data);
 
+    // Gerçek Ekşi / canlı üretimde tüm yüksek yoğunluklu başlıkları tek ekranda gösteren #yoğun varsayılan açılır
+    state.activeChannel = isMockSourceActive() ? 'gundem' : 'yogun';
     renderChannels();
   }
 
   function renderChannels() {
+    if (el.yogunChannelBtn) {
+      el.yogunChannelBtn.classList.toggle('active', state.activeChannel === 'yogun');
+    }
+
     el.channelList.innerHTML = '';
     state.channels.forEach((ch) => {
       const btn = document.createElement('button');
@@ -385,8 +361,17 @@
   }
 
   async function loadChannelTopics(channelSlug) {
-    const chObj = state.channels.find((c) => c.slug === channelSlug) || { name: channelSlug };
+    const isYogun = channelSlug === 'yogun' || channelSlug === 'all';
+    const chObj = isYogun
+      ? { slug: 'yogun', name: 'yoğun' }
+      : state.channels.find((c) => c.slug === channelSlug) || { name: channelSlug };
     el.feedTitle.textContent = `#${chObj.name.toLowerCase()}`;
+
+    if (el.feedSubtitle) {
+      el.feedSubtitle.innerHTML = isYogun
+        ? "Tüm kanallardaki geliştirici / bilgilendirici yoğunluğu <strong>%50 ve üzeri</strong> olan başlıklar bir arada listelenir. Yeni entry eklenmez; yalnızca Ekşi Sözlük entry'leri süzülür."
+        : "Bu kanalda geliştirici / bilgilendirici yoğunluğu <strong>%50 ve üzeri</strong> olan başlıklar listelenir. Yeni entry eklenmez; yalnızca Ekşi Sözlük entry'leri süzülür.";
+    }
 
     const res = await fetch(`/api/topics?channel=${encodeURIComponent(channelSlug)}&minInfoRatio=0.5`);
     if (!res.ok) throw new Error(`Başlıklar alınamadı (${res.status})`);
@@ -405,13 +390,14 @@
           </div>
         `;
       } else {
+        const emptyLabel = isYogun ? 'Ekşi Gündemi' : `#${escapeHtml(chObj.name.toLowerCase())} Kanalını`;
         el.feedList.innerHTML = `
           <div class="empty-state">
             <p style="margin-top:0;margin-bottom:10px;">
-              <strong>Gerçek Ekşi Modu aktif:</strong> Sahte (mock) veriler gizlendi. Cloudflare bot koruması ve sıfır arka plan kazıma kuralı gereği sunucu doğrudan <code>eksisozluk.com</code>'u taramaz; veriler tarayıcınızdaki <strong>Mert Sözlük Eklentisi</strong> üzerinden pasif olarak beslenir.
+              <strong>Gerçek Ekşi Modu aktif:</strong> Bu görünümde henüz %50+ bilgi yoğunluklu başlık birikmemiş. Sıfır arka plan kazıma kuralı gereği sunucu doğrudan <code>eksisozluk.com</code>'u taramaz; veriler tarayıcınızdaki <strong>Mert Sözlük Eklentisi</strong> üzerinden siz gezinirken pasif olarak beslenir.
             </p>
             <button type="button" id="empty-open-eksi-channel-btn" class="btn-secondary">
-              #${escapeHtml(chObj.name.toLowerCase())} Kanalını Ekşi'de Aç &amp; Otomatik Besle ↗
+              ${emptyLabel} Ekşi'de Aç &amp; Otomatik Besle ↗
             </button>
           </div>
         `;
@@ -892,16 +878,23 @@
     setView('feed');
   });
 
+  if (el.yogunChannelBtn) {
+    el.yogunChannelBtn.addEventListener('click', () => {
+      selectChannel('yogun');
+    });
+  }
+
   el.brandHome.addEventListener('click', () => {
     el.searchInput.value = '';
     hideDropdown();
-    selectChannel('gundem');
+    selectChannel(isMockSourceActive() ? 'gundem' : 'yogun');
   });
 
   el.syncChannelBtn.addEventListener('click', async () => {
+    const targetSyncChannel = state.activeChannel === 'yogun' ? 'gundem' : state.activeChannel;
     if (!isMockSourceActive()) {
       // Gerçek Ekşi modunda senkron window.open ("eksiPencere") ile gerçek kanalı açar;
-      // eklenti sayfadaki başlıkları pasif olarak Süzgeç AI'a besler ve sekme dönüşünde liste tazelenir.
+      // eklenti sayfadaki başlıkları pasif olarak Mert Sözlük'e besler ve sekme dönüşünde liste tazelenir.
       openEksiPopup(buildRealChannelUrl(state.activeChannel));
       await loadChannelTopics(state.activeChannel);
       return;
@@ -911,7 +904,7 @@
     const prevText = el.syncChannelBtn.textContent;
     el.syncChannelBtn.textContent = 'Yenileniyor...';
     try {
-      await fetch(`/api/sync/${encodeURIComponent(state.activeChannel)}`, { method: 'POST' });
+      await fetch(`/api/sync/${encodeURIComponent(targetSyncChannel)}`, { method: 'POST' });
       await loadChannelTopics(state.activeChannel);
     } finally {
       el.syncChannelBtn.disabled = false;
@@ -1003,9 +996,7 @@
     el.entryLookupResult.innerHTML = '<div class="rev-loading">System-1 karar kaydı sorgulanıyor...</div>';
 
     try {
-      const res = await fetch(`/api/entries/lookup?q=${encodeURIComponent(query)}`, {
-        headers: buildUserKeyHeaders()
-      });
+      const res = await fetch(`/api/entries/lookup?q=${encodeURIComponent(query)}`);
       const data = await res.json();
       if (!res.ok || !data.ok) {
         el.entryLookupResult.innerHTML = `<div class="rt-feedback err">${escapeHtml(data.error || 'Sorgulama başarısız oldu.')}</div>`;
@@ -1135,7 +1126,7 @@
     });
   }
 
-  // ==================== CANLI GERÇEK <-> MOCK GEÇİŞİ & BYOK GEMINI AYARLARI ====================
+  // ==================== CANLI GERÇEK <-> MOCK GEÇİŞİ & KARAR MOTORU BİLGİSİ ====================
   function showRtFeedback(message, isError = false) {
     if (!el.rtFeedback) return;
     el.rtFeedback.textContent = message;
@@ -1146,16 +1137,15 @@
   async function openRuntimeModal(prefillMessage = '') {
     if (!el.runtimeModal) return;
     el.rtFeedback.classList.add('hidden');
-    if (el.byokGeminiKey) {
-      el.byokGeminiKey.value = getUserGeminiKey();
-    }
-    syncByokBadgeUI();
 
     const res = await fetch('/api/runtime-config');
     if (res.ok) {
       const rt = await res.json();
       state.runtime = rt;
       const isProd = Boolean(rt.isProduction);
+      if (el.extByokInfoBox) {
+        el.extByokInfoBox.classList.toggle('hidden', !isProd);
+      }
       if (el.serverRuntimeSection) {
         el.serverRuntimeSection.classList.toggle('hidden', isProd);
       }
@@ -1164,8 +1154,8 @@
       }
       if (el.runtimeModalSub) {
         el.runtimeModalSub.textContent = isProd
-          ? 'Canlı üretim ortamındasınız. Sunucu ayarları kilitlidir; isterseniz kendi Gemini API anahtarınızı (BYOK) güvenle ekleyebilirsiniz.'
-          : 'Kendi API anahtarınızı tarayıcınızda kullanabilir veya yerel geliştirme/test ayarlarını anında değiştirebilirsiniz.';
+          ? `Canlı üretim ortamı aktif (${rt.classifier?.model || 'gemini-3.5-flash-lite'}). Sunucu ayarları kilitlidir.`
+          : 'Yerel geliştirme/test için karar motoru ve Ekşi kaynağını anında değiştirebilirsiniz.';
       }
 
       el.rtClassifierSelect.value =
@@ -1235,73 +1225,6 @@
     state.runtime = updated;
     applyStatusToHeader(updated);
     await refreshCurrentViewData();
-  }
-
-  if (el.byokSaveBtn) {
-    el.byokSaveBtn.addEventListener('click', () => {
-      const val = (el.byokGeminiKey?.value || '').trim();
-      if (!val || val.length < 10) {
-        showRtFeedback('Lütfen geçerli bir Google AI Studio (Gemini) API anahtarı girin.', true);
-        return;
-      }
-      setUserGeminiKey(val);
-      if (state.runtime) applyStatusToHeader(state.runtime);
-      syncByokBadgeUI();
-      showRtFeedback(
-        'Kendi Gemini API anahtarınız yalnızca bu tarayıcıya kaydedildi. Artık isteklerinizde kendi kotanız kullanılacak.',
-        false
-      );
-    });
-  }
-
-  if (el.byokClearBtn) {
-    el.byokClearBtn.addEventListener('click', () => {
-      setUserGeminiKey('');
-      if (el.byokGeminiKey) el.byokGeminiKey.value = '';
-      if (state.runtime) applyStatusToHeader(state.runtime);
-      syncByokBadgeUI();
-      showRtFeedback("Kişisel anahtar temizlendi. Varsayılan sunucu API'sine dönüldü.", false);
-    });
-  }
-
-  if (el.byokTestBtn) {
-    el.byokTestBtn.addEventListener('click', async () => {
-      const keyVal = (el.byokGeminiKey?.value || '').trim();
-      if (!keyVal) {
-        showRtFeedback('Test için önce kendi Gemini API anahtarınızı girin.', true);
-        return;
-      }
-      el.byokTestBtn.disabled = true;
-      const oldLabel = el.byokTestBtn.textContent;
-      el.byokTestBtn.textContent = 'Test Ediliyor...';
-      try {
-        const res = await fetch('/api/runtime-config/test-gemini', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-User-Gemini-Key': keyVal
-          },
-          body: JSON.stringify({
-            geminiModel: el.rtGeminiModel?.value || 'gemini-3.5-flash-lite'
-          })
-        });
-        const data = await res.json();
-        if (!res.ok || !data.ok) {
-          showRtFeedback(data.error || 'Anahtar testi başarısız oldu.', true);
-          return;
-        }
-        const d = data.sampleDecision;
-        showRtFeedback(
-          `Anahtarınız çalışıyor (${data.modelUsed}, ${data.latencyMs} ms) — Örnek karar: ${d.category.toUpperCase()} (${d.score}/10, Bilgi %${pct(d.probabilities.bilgi)})`,
-          false
-        );
-      } catch (err) {
-        showRtFeedback(`Bağlantı hatası: ${err.message}`, true);
-      } finally {
-        el.byokTestBtn.disabled = false;
-        el.byokTestBtn.textContent = oldLabel;
-      }
-    });
   }
 
   if (el.presetMockBtn) {
@@ -1403,8 +1326,7 @@
       el.reclassifyTopicBtn.textContent = 'Analiz Ediliyor...';
       try {
         const res = await fetch(`/api/topics/${encodeURIComponent(targetId)}/reclassify`, {
-          method: 'POST',
-          headers: buildUserKeyHeaders()
+          method: 'POST'
         });
         if (res.ok) {
           await refreshReaderEntries(targetId);
@@ -1419,13 +1341,14 @@
   // Test ve hata ayıklama kancası
   const readyPromise = (async function init() {
     await loadStatusAndChannels();
-    await loadChannelTopics('gundem');
+    await loadChannelTopics(state.activeChannel);
   })();
 
   window.__suzgecApp = {
     ready: readyPromise,
     getState: () => state,
     getPopup: () => eksiPopup,
+    selectChannel,
     openEksiPopup,
     closeEksiPopup,
     runDropdownSearch,

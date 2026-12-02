@@ -39,23 +39,42 @@ function isSafeLocalApiBase(baseUrl) {
   }
 }
 
+function isValidAsciiApiKey(rawKey) {
+  const clean = String(rawKey || '').trim();
+  return /^[\x21-\x7E]{10,256}$/.test(clean);
+}
+
 async function getSettings() {
   if (typeof chrome === 'undefined' || !chrome.storage?.local) {
-    return { enabled: true, apiBaseUrl: DEFAULT_API_BASE, userGeminiKey: '' };
+    return {
+      enabled: true,
+      apiBaseUrl: DEFAULT_API_BASE,
+      userGeminiKey: '',
+      lastByokError: ''
+    };
   }
   const stored = await chrome.storage.local.get({
     enabled: true,
     apiBaseUrl: DEFAULT_API_BASE,
-    userGeminiKey: ''
+    userGeminiKey: '',
+    lastByokError: ''
   });
   const safeBase = isSafeLocalApiBase(stored.apiBaseUrl)
     ? stored.apiBaseUrl.replace(/\/+$/, '')
     : DEFAULT_API_BASE;
+  const rawKey = String(stored.userGeminiKey || '').trim();
   return {
     enabled: Boolean(stored.enabled),
     apiBaseUrl: safeBase,
-    userGeminiKey: String(stored.userGeminiKey || '').trim()
+    userGeminiKey: isValidAsciiApiKey(rawKey) ? rawKey : '',
+    lastByokError: String(stored.lastByokError || '').trim()
   };
+}
+
+async function saveLastByokError(errText) {
+  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+    await chrome.storage.local.set({ lastByokError: String(errText || '').trim() });
+  }
 }
 
 async function callSuzgecApi(apiBaseUrl, endpointPath, options = {}) {
@@ -66,8 +85,8 @@ async function callSuzgecApi(apiBaseUrl, endpointPath, options = {}) {
     'Content-Type': 'application/json',
     ...(options.headers || {})
   };
-  if (options.userGeminiKey) {
-    headers['X-User-Gemini-Key'] = options.userGeminiKey;
+  if (options.userGeminiKey && isValidAsciiApiKey(options.userGeminiKey)) {
+    headers['X-User-Gemini-Key'] = options.userGeminiKey.trim();
   }
 
   const response = await fetch(`${apiBaseUrl}${endpointPath}`, {
@@ -95,6 +114,7 @@ async function handleRuntimeMessage(message) {
         enabled: settings.enabled,
         apiBaseUrl: settings.apiBaseUrl,
         hasUserGeminiKey: Boolean(settings.userGeminiKey),
+        lastByokError: settings.lastByokError,
         connected: true,
         apiStatus
       };
@@ -104,6 +124,7 @@ async function handleRuntimeMessage(message) {
         enabled: settings.enabled,
         apiBaseUrl: settings.apiBaseUrl,
         hasUserGeminiKey: Boolean(settings.userGeminiKey),
+        lastByokError: settings.lastByokError,
         connected: false,
         error: err.message
       };
@@ -131,7 +152,15 @@ async function handleRuntimeMessage(message) {
       patch.apiBaseUrl = cleaned;
     }
     if (typeof message.userGeminiKey === 'string') {
-      patch.userGeminiKey = message.userGeminiKey.trim();
+      const cleanKey = message.userGeminiKey.trim();
+      if (cleanKey && !isValidAsciiApiKey(cleanKey)) {
+        return {
+          ok: false,
+          error: 'Geçersiz anahtar biçimi. Boşluk veya Türkçe karakter içermeyen Gemini API anahtarı girin.'
+        };
+      }
+      patch.userGeminiKey = cleanKey;
+      patch.lastByokError = '';
     }
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
       await chrome.storage.local.set(patch);
@@ -142,6 +171,36 @@ async function handleRuntimeMessage(message) {
       apiBaseUrl: refreshed.apiBaseUrl,
       hasUserGeminiKey: Boolean(refreshed.userGeminiKey)
     };
+  }
+
+  if (type === 'SUZGEC_TEST_BYOK') {
+    const candidateKey =
+      typeof message.userGeminiKey === 'string' && message.userGeminiKey.trim()
+        ? message.userGeminiKey.trim()
+        : settings.userGeminiKey;
+
+    if (!candidateKey) {
+      return { ok: false, error: 'Test için önce bir Gemini API anahtarı girin veya kaydedin.' };
+    }
+    if (!isValidAsciiApiKey(candidateKey)) {
+      return {
+        ok: false,
+        error: 'Geçersiz anahtar biçimi. Boşluk veya Türkçe karakter içermeyen bir anahtar girin.'
+      };
+    }
+
+    try {
+      const result = await callSuzgecApi(settings.apiBaseUrl, '/api/runtime-config/test-gemini', {
+        method: 'POST',
+        body: {},
+        userGeminiKey: candidateKey
+      });
+      await saveLastByokError('');
+      return { ok: true, data: result };
+    } catch (err) {
+      await saveLastByokError(err.message);
+      return { ok: false, error: err.message };
+    }
   }
 
   if (type === 'SUZGEC_SWITCH_PRESET') {
@@ -163,6 +222,9 @@ async function handleRuntimeMessage(message) {
       body: message.payload,
       userGeminiKey: settings.userGeminiKey
     });
+    if (settings.userGeminiKey) {
+      await saveLastByokError(result.byokWarning || '');
+    }
     return { ok: true, data: result };
   }
 
@@ -172,6 +234,9 @@ async function handleRuntimeMessage(message) {
       body: message.payload,
       userGeminiKey: settings.userGeminiKey
     });
+    if (settings.userGeminiKey) {
+      await saveLastByokError(result.byokWarning || '');
+    }
     return { ok: true, data: result };
   }
 
@@ -202,6 +267,7 @@ if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     DEFAULT_API_BASE,
     isSafeLocalApiBase,
+    isValidAsciiApiKey,
     handleRuntimeMessage
   };
 }

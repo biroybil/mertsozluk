@@ -15,8 +15,9 @@
     entryContent: '.content',
     entryAuthor: 'a.entry-author',
     entryDate: 'a.entry-date',
-    activeChannelNav:
-      'nav#sub-navigation a.active, #topic-channels a[href*="/basliklar/kanal/"], #hidden-channels a[href*="/basliklar/kanal/"]'
+    topicChannelLinks:
+      '#topic-channels a[href*="/basliklar/kanal/"], section#topic-channels a[href*="/basliklar/kanal/"], .topic-channels a[href*="/basliklar/kanal/"], #topic-channel-info a[href*="/basliklar/kanal/"]',
+    activeChannelNav: 'nav#sub-navigation a.active, #sub-navigation a.active'
   });
 
   const BLOCKED_PREFIXES = Object.freeze([

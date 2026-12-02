@@ -300,13 +300,51 @@ body {
   border-bottom: 1px solid var(--border);
 }
 
-.channel-list {
+.channel-bar-inner {
   max-width: 1120px;
   margin: 0 auto;
   padding: 8px 20px;
   display: flex;
-  gap: 6px;
+  align-items: center;
+  gap: 8px;
   overflow-x: auto;
+}
+
+.yogun-btn {
+  border: 1px solid #86efac;
+  background: #f0fdf4;
+  color: #166534;
+  padding: 6px 13px;
+  border-radius: 999px;
+  font-size: 0.85rem;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.yogun-btn:hover {
+  background: #dcfce7;
+}
+
+.yogun-btn.active {
+  background: var(--brand);
+  color: #ffffff;
+  border-color: var(--brand);
+}
+
+.channel-bar-sep {
+  width: 1px;
+  height: 20px;
+  background: var(--border);
+  flex-shrink: 0;
+}
+
+.channel-list {
+  display: flex;
+  gap: 6px;
+  align-items: center;
 }
 
 .channel-btn {
@@ -1123,56 +1161,17 @@ body {
   white-space: nowrap;
 }
 
-/* Mert Sözlük: Entry No / Link Sorgulama & BYOK (Kendi Gemini API Anahtarım) */
+/* Mert Sözlük: Entry No / Link Sorgulama & Eklenti Bilgi Kartı */
 .modal-card-wide {
   max-width: 640px;
 }
 
-.modal-divider {
-  border: none;
-  border-top: 1px solid var(--border);
-  margin: 16px 0;
-}
-
-.byok-box {
+.ext-info-box {
   background: #f0fdf4;
   border: 1px solid #bbf7d0;
   border-radius: 10px;
   padding: 13px 14px;
-}
-
-.byok-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
   font-size: 0.88rem;
-}
-
-.byok-pill {
-  font-size: 0.72rem;
-  font-weight: 700;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: #e2e8f0;
-  color: #334155;
-}
-
-.byok-pill.active {
-  background: #15803d;
-  color: #ffffff;
-}
-
-.byok-input-row {
-  margin-top: 6px;
-}
-
-.byok-actions {
-  display: flex;
-  gap: 8px;
-  margin-top: 10px;
-  flex-wrap: wrap;
 }
 
 .entry-lookup-form {

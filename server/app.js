@@ -21,7 +21,7 @@ const {
 
 function extractUserGeminiKey(req) {
   const raw = String(req.get('x-user-gemini-key') || '').trim();
-  if (!raw || raw.length < 10 || raw.length > 256) return '';
+  if (!/^[\x21-\x7E]{10,256}$/.test(raw)) return '';
   return raw;
 }
 

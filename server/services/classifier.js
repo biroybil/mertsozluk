@@ -19,6 +19,11 @@ function buildSystem1ThinkingConfig(modelName) {
   return undefined;
 }
 
+function sanitizeErrorMessage(err) {
+  const raw = String(err?.message || err || 'Bilinmeyen hata');
+  return raw.replace(/([?&]key=)[^&\s]+/gi, '$1***').slice(0, 260);
+}
+
 /**
  * Her sınıflandırma çıktısını kesin sözleşmeye zorlar:
  * - category: 'bilgi' | 'mizah' | 'ironi' | 'yakinma'
@@ -348,8 +353,9 @@ class GeminiClassifierAdapter {
         break;
       } catch (err) {
         lastError = err;
-        // Yalnızca seçilen model o projede yoksa (404) bir sonraki modeli dene; 429/401/403/500'de ASLA döngüye girme!
-        if (err.httpStatus === 404 && !strict) {
+        // Seçilen model bu hesapta/projede yoksa (404) bir sonraki aday modeli dene;
+        // 400/401/403/429/500 hatalarında ASLA yeniden deneme döngüsüne girme!
+        if (err.httpStatus === 404) {
           continue;
         }
         throw err;
@@ -609,18 +615,47 @@ class ClassifierService {
       });
       try {
         return await userScopedAdapter.classifyBatch(topicTitle, boundedEntries, {
+          strict: strictExternal,
           onExternalHttpCall: () => {
             this.stats.externalHttpCalls += 1;
           }
         });
       } catch (err) {
+        const safeErr = new Error(sanitizeErrorMessage(err));
+        safeErr.httpStatus = err.httpStatus;
+        safeErr.statusCode = err.httpStatus || err.statusCode;
+
         if (strictExternal) {
-          throw err;
+          throw safeErr;
         }
-        console.warn(
-          `[mert-sozluk-byok] Kullanıcı API anahtarı çağrısı başarısız, yerel yedek kullanıldı (${err.httpStatus || err.code || 'hata'}).`
-        );
-        return this.mockAdapter.classifyBatch(topicTitle, boundedEntries);
+
+        const statusTag = err.httpStatus || err.code || 'hata';
+        const warningText = `Kendi Gemini API anahtarınız yanıt vermedi (${statusTag}); güvenli sunucu yedeği kullanıldı.`;
+        console.warn(`[mert-sozluk-byok] ${warningText}`);
+
+        // Ortak canlı veritabanına sahte 'mock' puanı yazmamak için önce sunucunun gerçek Gemini adaptörünü dene!
+        if (this.adapter.name !== 'mock') {
+          try {
+            const serverResult = await this.adapter.classifyBatch(topicTitle, boundedEntries, {
+              onExternalHttpCall: () => this.checkAndConsumeExternalQuota()
+            });
+            serverResult.byokFallbackError = warningText;
+            return serverResult;
+          } catch (serverErr) {
+            if (
+              serverErr.httpStatus === 429 ||
+              serverErr.httpStatus === 401 ||
+              serverErr.httpStatus === 403
+            ) {
+              this.cooldownUntil = Date.now() + this.safety.cooldownOn429Ms;
+              this.stats.circuitBreakerTrips += 1;
+            }
+          }
+        }
+
+        const mockResult = await this.mockAdapter.classifyBatch(topicTitle, boundedEntries);
+        mockResult.byokFallbackError = warningText;
+        return mockResult;
       }
     }
 

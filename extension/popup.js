@@ -8,8 +8,10 @@
   const apiUrlMsg = document.getElementById('api-url-msg');
   const extByokInput = document.getElementById('ext-byok-input');
   const extByokPill = document.getElementById('ext-byok-pill');
+  const testByokBtn = document.getElementById('test-byok-btn');
   const saveByokBtn = document.getElementById('save-byok-btn');
   const clearByokBtn = document.getElementById('clear-byok-btn');
+  const byokMsg = document.getElementById('byok-msg');
   const modeCard = document.getElementById('mode-card');
   const connDot = document.getElementById('conn-dot');
   const connText = document.getElementById('conn-text');
@@ -20,6 +22,12 @@
   const openReaderBtn = document.getElementById('open-reader-btn');
 
   let currentApiBaseUrl = 'https://mert-sozluk.onrender.com';
+
+  function setByokMessage(text, isError = false) {
+    if (!byokMsg) return;
+    byokMsg.textContent = text || '';
+    byokMsg.className = `sub${text ? (isError ? ' msg-err' : ' msg-ok') : ''}`;
+  }
 
   function refreshPopupState() {
     if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return;
@@ -39,6 +47,10 @@
 
       extByokPill.textContent = res.hasUserGeminiKey ? 'Kendi Anahtarın' : 'Sunucu API';
       extByokPill.classList.toggle('active', Boolean(res.hasUserGeminiKey));
+
+      if (res.hasUserGeminiKey && res.lastByokError && !byokMsg.textContent) {
+        setByokMessage(res.lastByokError, true);
+      }
 
       if (res.connected) {
         connDot.className = 'status-dot online';
@@ -107,16 +119,46 @@
     );
   });
 
+  testByokBtn.addEventListener('click', () => {
+    if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return;
+    const typedKey = extByokInput.value.trim();
+    testByokBtn.disabled = true;
+    const prevLabel = testByokBtn.textContent;
+    testByokBtn.textContent = 'Test...';
+    setByokMessage('Anahtar Gemini ile test ediliyor...', false);
+
+    chrome.runtime.sendMessage({ type: 'SUZGEC_TEST_BYOK', userGeminiKey: typedKey }, (res) => {
+      testByokBtn.disabled = false;
+      testByokBtn.textContent = prevLabel;
+      if (!res?.ok) {
+        setByokMessage(res?.error || 'Anahtar testi başarısız oldu.', true);
+        return;
+      }
+      const d = res.data?.sampleDecision;
+      const modelUsed = res.data?.modelUsed || 'gemini';
+      const ms = res.data?.latencyMs ?? '?';
+      setByokMessage(
+        `Çalışıyor (${modelUsed}, ${ms} ms${d ? `, ${d.category.toUpperCase()} ${d.score}/10` : ''}).`,
+        false
+      );
+      refreshPopupState();
+    });
+  });
+
   saveByokBtn.addEventListener('click', () => {
     if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return;
     const keyVal = extByokInput.value.trim();
     if (!keyVal || keyVal.length < 10) {
-      apiUrlMsg.textContent = 'Geçerli bir Gemini API anahtarı girin.';
+      setByokMessage('Geçerli bir Gemini API anahtarı girin.', true);
       return;
     }
-    chrome.runtime.sendMessage({ type: 'SUZGEC_SAVE_SETTINGS', userGeminiKey: keyVal }, () => {
+    chrome.runtime.sendMessage({ type: 'SUZGEC_SAVE_SETTINGS', userGeminiKey: keyVal }, (res) => {
+      if (!res?.ok) {
+        setByokMessage(res?.error || 'Anahtar kaydedilemedi.', true);
+        return;
+      }
       extByokInput.value = '';
-      apiUrlMsg.textContent = 'Kendi Gemini API anahtarınız kaydedildi (BYOK aktif).';
+      setByokMessage('Anahtar kaydedildi (BYOK aktif). İsterseniz "Test Et" ile doğrulayın.', false);
       refreshPopupState();
     });
   });
@@ -125,7 +167,7 @@
     if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return;
     chrome.runtime.sendMessage({ type: 'SUZGEC_SAVE_SETTINGS', userGeminiKey: '' }, () => {
       extByokInput.value = '';
-      apiUrlMsg.textContent = "Kişisel anahtar temizlendi; sunucu API'sine dönüldü.";
+      setByokMessage("Kişisel anahtar temizlendi; sunucu API'sine dönüldü.", false);
       refreshPopupState();
     });
   });

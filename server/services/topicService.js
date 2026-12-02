@@ -22,8 +22,31 @@ function isLocalLoopbackUrl(urlStr) {
   }
 }
 
-function normalizeChannelSlug(rawSlug) {
-  const s = String(rawSlug || '')
+const CHANNEL_ALIASES = {
+  gundem: 'gundem',
+  haber: 'gundem',
+  siyaset: 'gundem',
+  teknoloji: 'teknoloji',
+  programlama: 'teknoloji',
+  bilim: 'bilim',
+  tarih: 'tarih',
+  ekonomi: 'ekonomi',
+  sinema: 'sinema',
+  tv: 'sinema',
+  edebiyat: 'edebiyat',
+  sanat: 'edebiyat',
+  spor: 'spor',
+  saglik: 'saglik'
+};
+
+function matchKnownChannelSlug(rawSlug) {
+  let decoded = String(rawSlug || '').trim();
+  try {
+    decoded = decodeURIComponent(decoded);
+  } catch {
+    // ignore malformed URI sequence
+  }
+  const s = decoded
     .toLocaleLowerCase('tr-TR')
     .replace(/ğ/g, 'g')
     .replace(/ü/g, 'u')
@@ -31,11 +54,48 @@ function normalizeChannelSlug(rawSlug) {
     .replace(/ı/g, 'i')
     .replace(/ö/g, 'o')
     .replace(/ç/g, 'c')
+    .replace(/^#+/, '')
     .replace(/[^a-z0-9-]/g, '')
     .trim();
 
+  if (!s) return null;
+  if (CHANNEL_ALIASES[s]) return CHANNEL_ALIASES[s];
   const valid = config.channels.find((c) => c.slug === s);
-  return valid ? valid.slug : 'gundem';
+  return valid ? valid.slug : null;
+}
+
+function normalizeChannelSlug(rawSlug) {
+  return matchKnownChannelSlug(rawSlug) || 'gundem';
+}
+
+function resolveTopicChannels(primaryRaw, listRaw = []) {
+  const matched = [];
+  const add = (val) => {
+    const slug = matchKnownChannelSlug(val);
+    if (slug && !matched.includes(slug)) {
+      matched.push(slug);
+    }
+  };
+
+  if (Array.isArray(listRaw)) {
+    listRaw.forEach(add);
+  }
+  add(primaryRaw);
+
+  if (matched.length === 0) {
+    return {
+      primaryChannel: 'gundem',
+      channelList: ['gundem'],
+      hasSpecificChannel: false
+    };
+  }
+
+  const specific = matched.find((slug) => slug !== 'gundem');
+  return {
+    primaryChannel: specific || matched[0],
+    channelList: matched,
+    hasSpecificChannel: Boolean(specific)
+  };
 }
 
 function buildSourceFilterSql(tableAlias = 't', baseUrl = config.eksiBaseUrl) {
@@ -230,11 +290,15 @@ async function processIncomingEntriesWithRevisions({
 
   // 2) Yeni entry'ler + Anlamlı değişen (>=%15 fark) entry'ler: TEK BİR toplu AI çağrısı!
   const needsAiBatch = [...brandNewEntries, ...significantEdits];
+  let byokWarning = '';
   if (needsAiBatch.length > 0) {
     const fallbackTitle = defaultTopicTitle || needsAiBatch[0].topicTitle || 'Ekşi Başlığı';
     const decisionsMap = await classifier.classifyEntries(fallbackTitle, needsAiBatch, {
       overrideApiKey
     });
+    if (decisionsMap && decisionsMap.byokFallbackError) {
+      byokWarning = String(decisionsMap.byokFallbackError);
+    }
 
     if (brandNewEntries.length > 0) {
       const insertValues = brandNewEntries.map((entry) => {
@@ -340,7 +404,8 @@ async function processIncomingEntriesWithRevisions({
     newEntriesClassified: brandNewEntries.length,
     cachedEntriesSkipped,
     minorEditsUpdated: minorEdits.length,
-    significantEditsReclassified: significantEdits.length
+    significantEditsReclassified: significantEdits.length,
+    ...(byokWarning ? { byokWarning } : {})
   };
 }
 
@@ -399,11 +464,14 @@ async function upsertTopicAndClassifyEntries({
   topic,
   entries,
   channel = 'gundem',
+  channels = [],
+  replaceChannels = false,
   classifier = classifierService,
   overrideApiKey = ''
 }) {
   const pool = getPool();
-  const cleanChannel = String(channel || 'gundem').toLowerCase().trim() || 'gundem';
+  const resolved = resolveTopicChannels(channel, channels);
+  const cleanChannel = resolved.primaryChannel;
   const eksiTopicId = Number(topic.eksiTopicId);
   const title = String(topic.title || '').trim();
   const slug = String(topic.slug || slugifyTr(title)).trim();
@@ -421,6 +489,7 @@ async function upsertTopicAndClassifyEntries({
        ON CONFLICT (eksi_topic_id) DO UPDATE SET
          slug = EXCLUDED.slug,
          title = EXCLUDED.title,
+         channel = CASE WHEN EXCLUDED.channel <> 'gundem' THEN EXCLUDED.channel ELSE topics.channel END,
          source_url = EXCLUDED.source_url,
          updated_at = NOW()`
     : `INSERT INTO topics (eksi_topic_id, slug, title, channel, source_url)
@@ -428,6 +497,7 @@ async function upsertTopicAndClassifyEntries({
        ON DUPLICATE KEY UPDATE
          slug = VALUES(slug),
          title = VALUES(title),
+         channel = IF(VALUES(channel) <> 'gundem', VALUES(channel), channel),
          source_url = VALUES(source_url)`;
 
   await pool.query(upsertTopicSql, [eksiTopicId, slug, title, cleanChannel, sourceUrl]);
@@ -435,11 +505,17 @@ async function upsertTopicAndClassifyEntries({
   const [topicRows] = await pool.query(`SELECT * FROM topics WHERE eksi_topic_id = ?`, [eksiTopicId]);
   const topicRow = topicRows[0];
 
+  if (replaceChannels && resolved.hasSpecificChannel) {
+    await pool.query(`DELETE FROM topic_channels WHERE topic_id = ?`, [topicRow.id]);
+  }
+
   const insertChannelSql = isPostgres()
     ? `INSERT INTO topic_channels (topic_id, channel) VALUES (?, ?) ON CONFLICT (topic_id, channel) DO NOTHING`
     : `INSERT IGNORE INTO topic_channels (topic_id, channel) VALUES (?, ?)`;
 
-  await pool.query(insertChannelSql, [topicRow.id, cleanChannel]);
+  for (const chSlug of resolved.channelList) {
+    await pool.query(insertChannelSql, [topicRow.id, chSlug]);
+  }
 
   // Gelen entry listesini tekilleştir ve doğrula
   const validEntriesMap = new Map();
@@ -478,7 +554,8 @@ async function upsertTopicAndClassifyEntries({
     newEntriesClassified: stats.newEntriesClassified,
     cachedEntriesSkipped: stats.cachedEntriesSkipped,
     minorEditsUpdated: stats.minorEditsUpdated,
-    significantEditsReclassified: stats.significantEditsReclassified
+    significantEditsReclassified: stats.significantEditsReclassified,
+    ...(stats.byokWarning ? { byokWarning: stats.byokWarning } : {})
   };
 }
 
@@ -607,7 +684,8 @@ async function ingestFromExtension(
     // ignore
   }
 
-  const channel = String(payload.channel || 'gundem').toLowerCase().trim() || 'gundem';
+  const rawChannels = Array.isArray(payload.channels) ? payload.channels : [];
+  const resolved = resolveTopicChannels(payload.channel || 'gundem', rawChannels);
   const workPromise = upsertTopicAndClassifyEntries({
     topic: {
       eksiTopicId,
@@ -616,7 +694,9 @@ async function ingestFromExtension(
       sourceUrl: `${originBase}/${slug}--${eksiTopicId}`
     },
     entries,
-    channel,
+    channel: resolved.primaryChannel,
+    channels: resolved.channelList,
+    replaceChannels: resolved.hasSpecificChannel,
     classifier,
     overrideApiKey
   })
@@ -667,7 +747,7 @@ async function ingestBatchFromExtension(
     // ignore
   }
 
-  const primaryChannel = normalizeChannelSlug(payload.channel || 'gundem');
+  const pageChannels = Array.isArray(payload.channels) ? payload.channels : [];
   const pool = getPool();
   const preparedTopics = [];
   const candidateEntries = [];
@@ -678,6 +758,12 @@ async function ingestBatchFromExtension(
     const slug = String(item?.topic?.slug || (title ? slugifyTr(title) : '')).trim();
     if (!eksiTopicId || !title) continue;
 
+    const itemResolved = resolveTopicChannels(
+      item.channel || payload.channel || 'gundem',
+      [...(Array.isArray(item.channels) ? item.channels : []), ...pageChannels]
+    );
+    const itemPrimaryChannel = itemResolved.primaryChannel;
+
     const sourceUrl = `${originBase}/${slug}--${eksiTopicId}`;
     const upsertTopicSql = isPostgres()
       ? `INSERT INTO topics (eksi_topic_id, slug, title, channel, source_url)
@@ -685,6 +771,7 @@ async function ingestBatchFromExtension(
          ON CONFLICT (eksi_topic_id) DO UPDATE SET
            slug = EXCLUDED.slug,
            title = EXCLUDED.title,
+           channel = CASE WHEN EXCLUDED.channel <> 'gundem' THEN EXCLUDED.channel ELSE topics.channel END,
            source_url = EXCLUDED.source_url,
            updated_at = NOW()`
       : `INSERT INTO topics (eksi_topic_id, slug, title, channel, source_url)
@@ -692,22 +779,19 @@ async function ingestBatchFromExtension(
          ON DUPLICATE KEY UPDATE
            slug = VALUES(slug),
            title = VALUES(title),
+           channel = IF(VALUES(channel) <> 'gundem', VALUES(channel), channel),
            source_url = VALUES(source_url)`;
 
-    await pool.query(upsertTopicSql, [eksiTopicId, slug, title, primaryChannel, sourceUrl]);
+    await pool.query(upsertTopicSql, [eksiTopicId, slug, title, itemPrimaryChannel, sourceUrl]);
 
     const [tRows] = await pool.query(`SELECT * FROM topics WHERE eksi_topic_id = ?`, [eksiTopicId]);
     const topicRow = tRows[0];
     if (!topicRow) continue;
 
-    const itemChannels = new Set([primaryChannel]);
-    if (Array.isArray(item.channels)) {
-      item.channels.forEach((ch) => itemChannels.add(normalizeChannelSlug(ch)));
-    }
     const insertChannelSql = isPostgres()
       ? `INSERT INTO topic_channels (topic_id, channel) VALUES (?, ?) ON CONFLICT (topic_id, channel) DO NOTHING`
       : `INSERT IGNORE INTO topic_channels (topic_id, channel) VALUES (?, ?)`;
-    for (const chSlug of itemChannels) {
+    for (const chSlug of itemResolved.channelList) {
       await pool.query(insertChannelSql, [topicRow.id, chSlug]);
     }
 
@@ -757,6 +841,7 @@ async function ingestBatchFromExtension(
     cachedEntriesSkipped: stats.cachedEntriesSkipped,
     minorEditsUpdated: stats.minorEditsUpdated,
     significantEditsReclassified: stats.significantEditsReclassified,
+    ...(stats.byokWarning ? { byokWarning: stats.byokWarning } : {}),
     topics: updatedTopics
   };
 }
@@ -777,7 +862,7 @@ async function listTopics({
   let query;
   let params;
 
-  if (slug === 'all') {
+  if (slug === 'all' || slug === 'yogun') {
     query = `
       SELECT t.*
       FROM topics t
