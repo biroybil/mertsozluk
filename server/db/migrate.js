@@ -52,6 +52,16 @@ async function runPostgresMigrations({ silent = false, maxRetries = 6, retryDela
         await client.query(`ALTER TABLE entries ADD COLUMN updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`);
       }
 
+      const tcColRes = await client.query(
+        `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'topic_channels'`
+      );
+      const tcExistingCols = new Set(tcColRes.rows.map((r) => r.column_name));
+      if (!tcExistingCols.has('source')) {
+        await client.query(
+          `ALTER TABLE topic_channels ADD COLUMN source VARCHAR(16) NOT NULL DEFAULT 'eksi'`
+        );
+      }
+
       // Boş content_hash değerlerini SHA-256 ile tamamla
       const unhashed = await client.query(
         `SELECT id, content FROM entries WHERE TRIM(content_hash) = '' LIMIT 2000`
@@ -198,6 +208,17 @@ async function runMigrations({ silent = false, maxRetries = 12, retryDelayMs = 2
       if (!existingCols.has('updated_at')) {
         await conn.query(
           `ALTER TABLE entries ADD COLUMN updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP AFTER created_at`
+        );
+      }
+
+      const [tcColRows] = await conn.query(
+        `SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'topic_channels'`,
+        [dbName]
+      );
+      const tcExistingCols = new Set(tcColRows.map((r) => r.COLUMN_NAME));
+      if (!tcExistingCols.has('source')) {
+        await conn.query(
+          `ALTER TABLE topic_channels ADD COLUMN source VARCHAR(16) NOT NULL DEFAULT 'eksi' AFTER channel`
         );
       }
 

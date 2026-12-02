@@ -19,6 +19,7 @@ describe('FAZ 5 — Kullanıcı Kabul Testi (E2E UAT): Tam Yaşam Döngüsü Do�
 
   before(async () => {
     const pool = getPool();
+    await pool.query('DELETE FROM feed_snapshots').catch(() => {});
     await pool.query('DELETE FROM entries').catch(() => {});
     await pool.query('DELETE FROM topic_channels').catch(() => {});
     await pool.query('DELETE FROM topics').catch(() => {});

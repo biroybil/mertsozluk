@@ -163,10 +163,10 @@ describe('FAZ 4 — V&V Kapısı 4: Pasif Chrome Eklentisi (Manifest V3) & Backe
       const { document } = dom.window;
       dom.window.SuzgecSelectors = extSelectors;
 
-      // Eklentinin tam pasif döngüsünü çalıştır (DOM okuma -> background.js -> /api/ingest -> /api/topics/lookup -> rozet)
+      // Eklentinin tam pasif döngüsünü çalıştır (DOM okuma -> background.js -> /api/ingest -> /api/feed-snapshot -> /api/topics/lookup -> rozet)
       const cycleResult = await extContent.runPassiveCycle(document, pageUrl);
       assert.equal(cycleResult.skipped, false);
-      assert.deepEqual(bridgeCallLog, ['SUZGEC_INGEST', 'SUZGEC_LOOKUP']);
+      assert.deepEqual(bridgeCallLog, ['SUZGEC_INGEST', 'SUZGEC_FEED_SNAPSHOT', 'SUZGEC_LOOKUP']);
 
       // 1) MySQL'e gerçekten kaydedildiğini doğrula
       const pool = getPool();

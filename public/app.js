@@ -31,6 +31,7 @@
       showFaded: false
     },
     lastSearchFull: null,
+    debeIncludeAll: false,
     runtime: null
   };
 
@@ -84,6 +85,7 @@
     feedTitle: document.getElementById('feed-title'),
     feedSubtitle: document.getElementById('feed-subtitle'),
     feedCount: document.getElementById('feed-count'),
+    feedSnapshotBar: document.getElementById('feed-snapshot-bar'),
     feedList: document.getElementById('feed-list'),
 
     searchView: document.getElementById('search-view'),
@@ -408,9 +410,10 @@
     btn.dataset.eksiTopicId = String(topic.eksiTopicId);
     btn.dataset.highDensity = 'true';
 
+    const rankTag = topic.feedRank ? `<span class="debe-rank-pill">#${topic.feedRank}</span> ` : '';
     btn.innerHTML = `
       <div class="topic-card-top">
-        <span class="topic-channel-tag">#${escapeHtml(topic.channel)}</span>
+        <span>${rankTag}<span class="topic-channel-tag">#${escapeHtml(topic.channel)}</span></span>
         <span>${topic.entryCount} entry</span>
       </div>
       <h2 class="topic-card-title">${escapeHtml(topic.title)}</h2>
@@ -429,7 +432,208 @@
     return btn;
   }
 
+  function formatClockTime(isoOrDate) {
+    if (!isoOrDate) return '';
+    try {
+      const d = new Date(isoOrDate);
+      if (Number.isNaN(d.getTime())) return '';
+      return d.toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' });
+    } catch {
+      return '';
+    }
+  }
+
+  function renderFeedSnapshotBar(channelSlug, snapshot) {
+    if (!el.feedSnapshotBar) return;
+
+    if (channelSlug === 'debe') {
+      const snap = snapshot || {};
+      const timeStr = formatClockTime(snap.capturedAt);
+      const summaryText = snap.hasSnapshot
+        ? `Canlı Ekşi DEBE${timeStr ? ` (${timeStr})` : ''}: <strong>${snap.totalInFeed}</strong> entry'den <strong>${snap.analyzedInFeed}</strong> tanesi incelendi · <strong>${snap.highInfoInFeed}</strong> yüksek bilgi puanlı.`
+        : `Henüz canlı Ekşi DEBE listesi alınmadı (arşivde ${snap.analyzedInFeed || 0} DEBE entry'si var).`;
+
+      el.feedSnapshotBar.innerHTML = `
+        <div class="snapshot-bar-info">
+          <span class="snapshot-live-dot" aria-hidden="true"></span>
+          <span>${summaryText}</span>
+        </div>
+        <label class="snapshot-toggle-label">
+          <input id="debe-include-all-checkbox" type="checkbox" ${state.debeIncludeAll ? 'checked' : ''} />
+          Tüm incelenen DEBE entry'lerini göster
+        </label>
+      `;
+      el.feedSnapshotBar.classList.remove('hidden');
+
+      const toggleCb = document.getElementById('debe-include-all-checkbox');
+      if (toggleCb) {
+        toggleCb.addEventListener('change', () => {
+          state.debeIncludeAll = toggleCb.checked;
+          loadDebeEntries();
+        });
+      }
+      return;
+    }
+
+    if ((channelSlug === 'gundem' || channelSlug === 'basiboslar') && snapshot?.hasSnapshot) {
+      const feedLabel = channelSlug === 'gundem' ? 'Gündem' : 'Başıboşlar';
+      const timeStr = formatClockTime(snapshot.capturedAt);
+      el.feedSnapshotBar.innerHTML = `
+        <div class="snapshot-bar-info">
+          <span class="snapshot-live-dot" aria-hidden="true"></span>
+          <span>
+            Canlı Ekşi ${feedLabel}${timeStr ? ` (${timeStr})` : ''}:
+            <strong>${snapshot.totalInFeed}</strong> başlıktan <strong>${snapshot.analyzedInFeed}</strong> tanesi incelendi ·
+            <strong>${snapshot.highDensityInFeed}</strong> yüksek yoğunluklu başlık Ekşi sırasıyla listeleniyor.
+          </span>
+        </div>
+      `;
+      el.feedSnapshotBar.classList.remove('hidden');
+      return;
+    }
+
+    el.feedSnapshotBar.classList.add('hidden');
+    el.feedSnapshotBar.innerHTML = '';
+  }
+
+  function createDebeEntryCard(entry) {
+    const article = document.createElement('article');
+    article.className = 'entry-card';
+    article.dataset.entryId = String(entry.entryId);
+    article.dataset.debeRank = String(entry.rank || '');
+
+    const p = entry.probabilities || { bilgi: 0, mizah: 0, ironi: 0, yakinma: 0 };
+    const catLabel = CATEGORY_LABELS[entry.category] || entry.category;
+    const entryUrl = entry.eksiEntryUrl || entry.permalink;
+
+    article.innerHTML = `
+      <div class="entry-head">
+        <div class="entry-head-left">
+          <span class="debe-rank-pill">DEBE #${entry.rank}</span>
+          <span class="cat-badge ${escapeHtml(entry.category)}">${escapeHtml(catLabel)}</span>
+          ${entry.topicChannel && entry.topicChannel !== 'debe' ? `<span class="topic-channel-tag">#${escapeHtml(entry.topicChannel)}</span>` : ''}
+        </div>
+        <span class="score-pill">Katkı Puanı: ${entry.score}/10</span>
+      </div>
+      <button type="button" class="debe-topic-btn">${escapeHtml(entry.topicTitle || `Entry #${entry.entryId}`)}</button>
+      <div class="entry-content">${escapeHtml(entry.content)}</div>
+      <div class="entry-probs">
+        ${renderStackedBar(p)}
+        <div class="entry-probs-legend">
+          <span>Bilgi %${pct(p.bilgi)}</span>
+          <span>Mizah %${pct(p.mizah)}</span>
+          <span>İroni %${pct(p.ironi)}</span>
+          <span>Yakınma %${pct(p.yakinma)}</span>
+        </div>
+      </div>
+      <footer class="entry-footer">
+        <div class="entry-author-meta">
+          <span class="entry-author-name">@${escapeHtml(entry.author)}</span>
+          <span>#${entry.entryId}</span>
+          <span>${escapeHtml(entry.date)}</span>
+        </div>
+        <button type="button" class="btn-entry-action" data-entry-url="${escapeHtml(entryUrl)}">
+          Ekşi'de Entry'ye Git ↗
+        </button>
+      </footer>
+    `;
+
+    const topicBtn = article.querySelector('.debe-topic-btn');
+    if (topicBtn) {
+      topicBtn.addEventListener('click', () => {
+        if (entry.topicIsHighDensity && entry.eksiTopicId) {
+          state.previousListView = 'feed';
+          openReader(entry.eksiTopicId);
+        } else {
+          openEksiPopup(entry.topicEksiUrl || entryUrl);
+        }
+      });
+    }
+
+    const actionBtn = article.querySelector('.btn-entry-action');
+    if (actionBtn) {
+      actionBtn.addEventListener('click', () => {
+        openEksiPopup(entryUrl);
+      });
+    }
+
+    return article;
+  }
+
+  async function loadDebeEntries() {
+    el.feedTitle.textContent = '#debe';
+    if (el.feedSubtitle) {
+      el.feedSubtitle.innerHTML =
+        "Dünün en beğenilen entry'leri (DEBE) içindeki <strong>bilgi yoğunluklu entry'ler</strong> Ekşi DEBE sırasıyla listelenir. Başlıklar yerine doğrudan DEBE entry'leri gösterilir.";
+    }
+
+    const res = await fetch(`/api/debe?includeAll=${state.debeIncludeAll ? '1' : '0'}`);
+    if (!res.ok) throw new Error(`DEBE alınamadı (${res.status})`);
+    const data = await res.json();
+
+    const entries = data.entries || [];
+    const pendingItems = data.pendingItems || [];
+    renderFeedSnapshotBar('debe', data.snapshot);
+
+    el.feedCount.textContent = `${entries.length} entry`;
+    el.feedList.className = 'debe-entry-list';
+    el.feedList.innerHTML = '';
+
+    if (entries.length === 0) {
+      const hasSnap = Boolean(data.snapshot?.hasSnapshot);
+      const emptyBox = document.createElement('div');
+      emptyBox.className = 'empty-state';
+      emptyBox.innerHTML = `
+        <p style="margin-top:0;margin-bottom:10px;">
+          ${
+            hasSnap
+              ? `<strong>Canlı DEBE listesi alındı (${data.snapshot.totalInFeed} entry):</strong> Henüz bu listeden yüksek bilgi puanlı DEBE entry'si incelenmemiş. Aşağıdan herhangi bir DEBE entry'sine tıklayıp Ekşi'de açtığında eklenti anında süzüp buraya ekler.`
+              : `<strong>Gerçek Ekşi DEBE akışı:</strong> Henüz günün DEBE listesi yakalanmadı. Ekşi DEBE sayfasını açtığında eklenti 50 entry'lik güncel listeyi anında tanır; açtığın entry'ler burada süzülerek görünür.`
+          }
+        </p>
+        <button type="button" id="empty-open-eksi-debe-btn" class="btn-secondary">
+          DEBE Sayfasını Ekşi'de Aç &amp; Otomatik Besle ↗
+        </button>
+      `;
+      el.feedList.appendChild(emptyBox);
+      const btn = emptyBox.querySelector('#empty-open-eksi-debe-btn');
+      if (btn) {
+        btn.addEventListener('click', () => openEksiPopup(buildRealChannelUrl('debe')));
+      }
+    } else {
+      entries.forEach((entry) => {
+        el.feedList.appendChild(createDebeEntryCard(entry));
+      });
+    }
+
+    if (pendingItems.length > 0) {
+      const pendingBox = document.createElement('div');
+      pendingBox.className = 'debe-pending-box';
+      pendingBox.innerHTML = `
+        <p class="debe-pending-title">
+          Henüz incelenmemiş DEBE entry'leri (${pendingItems.length} gösteriliyor — tıklayınca Ekşi'de açılır ve eklenti anında süzer):
+        </p>
+        <div class="debe-pending-list"></div>
+      `;
+      const listEl = pendingBox.querySelector('.debe-pending-list');
+      pendingItems.forEach((item) => {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'debe-pending-chip';
+        chip.textContent = `#${item.rank} · ${item.title} ↗`;
+        chip.addEventListener('click', () => openEksiPopup(item.eksiEntryUrl));
+        listEl.appendChild(chip);
+      });
+      el.feedList.appendChild(pendingBox);
+    }
+  }
+
   async function loadChannelTopics(channelSlug) {
+    if (channelSlug === 'debe') {
+      await loadDebeEntries();
+      return;
+    }
+
     const isYogun = channelSlug === 'yogun' || channelSlug === 'all';
     const chObj = isYogun
       ? { slug: 'yogun', name: 'yoğun' }
@@ -442,15 +646,15 @@
       if (isYogun) {
         el.feedSubtitle.innerHTML =
           "Tüm kanallardaki geliştirici / bilgilendirici yoğunluğu <strong>%50 ve üzeri</strong> olan başlıklar bir arada listelenir. Yeni entry eklenmez; yalnızca Ekşi Sözlük entry'leri süzülür.";
-      } else if (channelSlug === 'debe') {
+      } else if (channelSlug === 'gundem') {
         el.feedSubtitle.innerHTML =
-          "Dünün en beğenilen entry'leri (debe) içindeki bilgi yoğunluğu <strong>%50 ve üzeri</strong> başlıklar listelenir. Yeni entry eklenmez; yalnızca Ekşi Sözlük entry'leri süzülür.";
+          "Ekşi Sözlük'ün canlı gündem akışındaki bilgi yoğunluğu <strong>%50 ve üzeri</strong> başlıklar Ekşi sırasıyla listelenir; gündemden düşen başlıklar otomatik olarak buradan kalkar ve <strong>#yoğun</strong> arşivinde kalır.";
       } else if (channelSlug === 'basiboslar') {
         el.feedSubtitle.innerHTML =
-          "Başıboşlar akışındaki geliştirici / bilgilendirici yoğunluğu <strong>%50 ve üzeri</strong> olan başlıklar listelenir. Yeni entry eklenmez; yalnızca Ekşi Sözlük entry'leri süzülür.";
+          "Ekşi Sözlük'ün canlı başıboşlar akışındaki geliştirici / bilgilendirici yoğunluğu <strong>%50 ve üzeri</strong> olan başlıklar listelenir.";
       } else {
         el.feedSubtitle.innerHTML =
-          "Bu kanalda geliştirici / bilgilendirici yoğunluğu <strong>%50 ve üzeri</strong> olan başlıklar listelenir. Yeni entry eklenmez; yalnızca Ekşi Sözlük entry'leri süzülür.";
+          "Bu kanalda geliştirici / bilgilendirici yoğunluğu <strong>%50 ve üzeri</strong> olan başlıklar listelenir (hem Ekşi kanal verisi hem AI konu sınıflandırması ile).";
       }
     }
 
@@ -458,8 +662,11 @@
     if (!res.ok) throw new Error(`Başlıklar alınamadı (${res.status})`);
     const data = await res.json();
 
+    renderFeedSnapshotBar(channelSlug, data.snapshot);
+
     const topics = data.topics || [];
     el.feedCount.textContent = `${topics.length} başlık`;
+    el.feedList.className = 'topic-grid';
     el.feedList.innerHTML = '';
 
     if (topics.length === 0) {
@@ -473,15 +680,16 @@
       } else {
         const emptyLabel = isYogun
           ? 'Ekşi Gündemi'
-          : channelSlug === 'debe'
-            ? 'DEBE Sayfasını'
-            : channelSlug === 'basiboslar'
-              ? 'Başıboşlar Sayfasını'
-              : `#${escapeHtml(chObj.name.toLowerCase())} Kanalını`;
+          : channelSlug === 'basiboslar'
+            ? 'Başıboşlar Sayfasını'
+            : `#${escapeHtml(chObj.name.toLowerCase())} Kanalını`;
+        const snapHint = data.snapshot?.hasSnapshot
+          ? `Canlı listedeki <strong>${data.snapshot.totalInFeed}</strong> başlıktan <strong>${data.snapshot.analyzedInFeed}</strong> tanesi incelendi; henüz %50+ bilgi yoğunluklu başlık yok.`
+          : `Bu görünümde henüz %50+ bilgi yoğunluklu başlık birikmemiş.`;
         el.feedList.innerHTML = `
           <div class="empty-state">
             <p style="margin-top:0;margin-bottom:10px;">
-              <strong>Gerçek Ekşi Modu aktif:</strong> Bu görünümde henüz %50+ bilgi yoğunluklu başlık birikmemiş. Sıfır arka plan kazıma kuralı gereği sunucu doğrudan <code>eksisozluk.com</code>'u taramaz; veriler tarayıcınızdaki <strong>Mert Sözlük Eklentisi</strong> üzerinden siz gezinirken pasif olarak beslenir.
+              <strong>Gerçek Ekşi Modu aktif:</strong> ${snapHint} Sıfır arka plan kazıma kuralı gereği sunucu doğrudan <code>eksisozluk.com</code>'u taramaz; veriler tarayıcınızdaki <strong>Mert Sözlük Eklentisi</strong> üzerinden siz gezinirken pasif olarak beslenir.
             </p>
             <button type="button" id="empty-open-eksi-channel-btn" class="btn-secondary">
               ${emptyLabel} Ekşi'de Aç &amp; Otomatik Besle ↗

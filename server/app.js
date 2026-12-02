@@ -9,7 +9,9 @@ const {
   syncChannel,
   ingestFromExtension,
   ingestBatchFromExtension,
-  listTopics,
+  saveFeedSnapshot,
+  listTopicsWithMeta,
+  listDebeEntries,
   getTopicEntries,
   getEntryRevisions,
   getSampleEntries,
@@ -302,7 +304,32 @@ function createApp({
     }
   });
 
-  // Ana Akış ve Kanal Başlıkları (Varsayılan minInfoRatio = 0.50)
+  // Pasif Chrome Eklentisi Sol Sütun Anlık Görüntüsü (gündem, debe, başıboşlar ve 27 kanal) — 0 AI maliyeti
+  app.post('/api/feed-snapshot', async (req, res, next) => {
+    try {
+      const result = await saveFeedSnapshot(req.body);
+      res.status(200).json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // DEBE: Dünün En Beğenilen Entry'leri (Canlı DEBE snapshot'ındaki yüksek bilgi puanlı entry listesi)
+  app.get('/api/debe', async (req, res, next) => {
+    try {
+      const includeAll =
+        req.query.includeAll === '1' || req.query.includeAll === 'true';
+      const result = await listDebeEntries({
+        includeAll,
+        baseUrl: resolveEksiBaseUrl()
+      });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Ana Akış ve Kanal Başlıkları (Varsayılan minInfoRatio = 0.50; canlı akışlarda snapshot metaverisiyle)
   app.get('/api/topics', async (req, res, next) => {
     try {
       const channel = req.query.channel || 'gundem';
@@ -310,7 +337,7 @@ function createApp({
         req.query.minInfoRatio !== undefined
           ? Number(req.query.minInfoRatio)
           : config.highDensityThreshold;
-      const topics = await listTopics({
+      const { topics, snapshot } = await listTopicsWithMeta({
         channel,
         minInfoRatio,
         baseUrl: resolveEksiBaseUrl()
@@ -319,6 +346,7 @@ function createApp({
         channel,
         minInfoRatio,
         count: topics.length,
+        snapshot,
         topics
       });
     } catch (err) {

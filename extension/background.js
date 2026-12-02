@@ -240,6 +240,14 @@ async function handleRuntimeMessage(message) {
     return { ok: true, data: result };
   }
 
+  if (type === 'SUZGEC_FEED_SNAPSHOT') {
+    const result = await callSuzgecApi(settings.apiBaseUrl, '/api/feed-snapshot', {
+      method: 'POST',
+      body: message.payload
+    });
+    return { ok: true, data: result };
+  }
+
   if (type === 'SUZGEC_LOOKUP') {
     const result = await callSuzgecApi(settings.apiBaseUrl, '/api/topics/lookup', {
       method: 'POST',

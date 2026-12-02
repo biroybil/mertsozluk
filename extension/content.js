@@ -630,6 +630,114 @@
     };
   }
 
+  function extractCleanAnchorTitle(anchor) {
+    if (!anchor) return '';
+    const parts = [];
+    if (anchor.childNodes && anchor.childNodes.length > 0) {
+      for (let i = 0; i < anchor.childNodes.length; i += 1) {
+        const node = anchor.childNodes[i];
+        if (node.nodeType === 3) {
+          parts.push(node.textContent || '');
+        } else if (node.nodeType === 1) {
+          const tag = (node.tagName || '').toUpperCase();
+          if (tag === 'SMALL') continue;
+          if (node.classList?.contains('suzgec-ratio-badge')) continue;
+          parts.push(node.textContent || '');
+        }
+      }
+    }
+    const text = parts.join(' ').replace(/\s+/g, ' ').trim();
+    return text || String(anchor.textContent || '').replace(/\s+/g, ' ').trim();
+  }
+
+  function detectSidebarPageNumber(doc, pageUrl) {
+    try {
+      if (pageUrl) {
+        const u = new URL(pageUrl);
+        const p = Number(u.searchParams.get('p') || 0);
+        if (Number.isInteger(p) && p > 1) return p;
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      const selectEl = doc.querySelector('#partial-index .pager select, #index-section .pager select');
+      if (selectEl && selectEl.value) {
+        const p = Number(selectEl.value);
+        if (Number.isInteger(p) && p > 1) return p;
+      }
+    } catch {
+      // ignore
+    }
+    return 1;
+  }
+
+  /**
+   * Görev 2C: Sol sütun anlık görüntüsü (gündem, debe, başıboşlar veya 27 konu kanalı).
+   * Hedef siteye sıfır ekstra istek atarak ekranda zaten açık olan sol sütun listesini okur.
+   */
+  function extractFeedSnapshotFromDom(doc, pageUrl) {
+    const { SELECTORS, isAllowedPageUrl, parseTopicHref } = getSelectorsLib();
+    if (!isAllowedPageUrl(pageUrl)) return null;
+
+    const urlSlug = extractChannelFromUrl(pageUrl);
+    const sidebarSlug = extractChannelFromSidebarHeading(doc);
+    // Sol sütunun kendi başlığı varsa sol sütundaki liste kesin olarak o akışa aittir;
+    // yoksa yalnızca doğrudan bir akış/kanal sayfasındaysak URL'den çıkar.
+    const feedSlug = sidebarSlug || urlSlug;
+    if (!feedSlug) return null;
+
+    const sidebarRoot = doc.querySelector(SELECTORS.sidebarRoot || '#partial-index, #index-section');
+    const scope = sidebarRoot || doc;
+    const anchors = scope.querySelectorAll(SELECTORS.topicListLinks);
+    if (!anchors || anchors.length === 0) return null;
+
+    const isDebe = feedSlug === 'debe';
+    const items = [];
+    const seen = new Set();
+
+    for (let i = 0; i < anchors.length && items.length < MAX_LOOKUP_IDS; i += 1) {
+      const anchor = anchors[i];
+      const href = (anchor.getAttribute('href') || '').trim();
+      if (!href) continue;
+
+      if (isDebe) {
+        const entryId = extractEntryIdFromUrl(href);
+        if (!entryId || seen.has(`e:${entryId}`)) continue;
+        seen.add(`e:${entryId}`);
+        items.push({
+          rank: items.length + 1,
+          itemType: 'entry',
+          entryId,
+          eksiTopicId: 0,
+          title: extractCleanAnchorTitle(anchor),
+          href
+        });
+      } else {
+        const parsed = parseTopicHref(href);
+        if (!parsed || !parsed.eksiTopicId || seen.has(`t:${parsed.eksiTopicId}`)) continue;
+        seen.add(`t:${parsed.eksiTopicId}`);
+        items.push({
+          rank: items.length + 1,
+          itemType: 'topic',
+          eksiTopicId: parsed.eksiTopicId,
+          entryId: 0,
+          title: extractCleanAnchorTitle(anchor),
+          href
+        });
+      }
+    }
+
+    if (items.length === 0) return null;
+
+    return {
+      url: pageUrl,
+      feed: feedSlug,
+      page: detectSidebarPageNumber(doc, pageUrl),
+      items
+    };
+  }
+
   /**
    * Görev 2B: Lookup sonucuna göre sol sütun linklerinin yanına renkli "%78 Bilgi" rozeti basar.
    * DOM Idempotent: Rozet metni ve sınıfı aynıysa DOM'a dokunmaz (MutationObserver tetiklenmez!).
@@ -789,7 +897,24 @@
       }
     }
 
-    // 2) Sol menüdeki başlıklar için tek bir toplu oran sorgusu yap (aynı liste ise tekrarlama!)
+    // 2) Sol sütun anlık görüntüsü (canlı gündem / debe / başıboşlar / 27 kanal sol listesi) — 0 AI maliyeti
+    const feedSnapshot = extractFeedSnapshotFromDom(doc, pageUrl);
+    if (feedSnapshot && feedSnapshot.items.length > 0) {
+      const snapSig = `${feedSnapshot.feed}:p${feedSnapshot.page}:${feedSnapshot.items
+        .map((it) => (it.itemType === 'entry' ? it.entryId : it.eksiTopicId))
+        .join(',')}`;
+      if (snapSig !== docState.lastSnapshotSignature) {
+        const snapRes = await sendBridgeMessage({
+          type: 'SUZGEC_FEED_SNAPSHOT',
+          payload: feedSnapshot
+        });
+        if (snapRes?.ok) {
+          docState.lastSnapshotSignature = snapSig;
+        }
+      }
+    }
+
+    // 3) Sol menüdeki başlıklar için tek bir toplu oran sorgusu yap (aynı liste ise tekrarlama!)
     const sidebar = extractSidebarTopicsFromDom(doc);
     if (sidebar.topicIds.length > 0) {
       const lookupSig = sidebar.topicIds.slice().sort((a, b) => a - b).join(',');
@@ -832,12 +957,28 @@
           return;
         }
 
-        // Sol sütun AJAX ile sonradan yüklendiyse (#partial-index h2 değiştiyse) açık başlığın kanalını da tazele
+        // Sol sütun AJAX ile yenilendiyse (gündem yenile / kanal değişimi) anlık görüntüyü ve açık başlığı tazele
         const currentUrl = doc.location?.href || (typeof window !== 'undefined' ? window.location.href : '');
         const sidebarSlug = extractChannelFromSidebarHeading(doc);
         if (sidebarSlug && sidebarSlug !== docState.lastDetectedChannel && currentUrl) {
           writeSessionChannel(doc, sidebarSlug);
           await runPassiveCycle(doc, currentUrl);
+        } else if (currentUrl) {
+          const updatedSnap = extractFeedSnapshotFromDom(doc, currentUrl);
+          if (updatedSnap && updatedSnap.items.length > 0) {
+            const snapSig = `${updatedSnap.feed}:p${updatedSnap.page}:${updatedSnap.items
+              .map((it) => (it.itemType === 'entry' ? it.entryId : it.eksiTopicId))
+              .join(',')}`;
+            if (snapSig !== docState.lastSnapshotSignature) {
+              const snapRes = await sendBridgeMessage({
+                type: 'SUZGEC_FEED_SNAPSHOT',
+                payload: updatedSnap
+              });
+              if (snapRes?.ok) {
+                docState.lastSnapshotSignature = snapSig;
+              }
+            }
+          }
         }
 
         const sidebar = extractSidebarTopicsFromDom(doc);
@@ -955,6 +1096,7 @@
     extractTopicFromDom,
     extractStreamBatchFromDom,
     extractSidebarTopicsFromDom,
+    extractFeedSnapshotFromDom,
     renderSidebarBadges,
     isSelfBadgeMutation,
     hasTopicLinkAdded,

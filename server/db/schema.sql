@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS topics (
 CREATE TABLE IF NOT EXISTS topic_channels (
   topic_id INT UNSIGNED NOT NULL,
   channel VARCHAR(64) NOT NULL,
+  source VARCHAR(16) NOT NULL DEFAULT 'eksi',
   created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (topic_id, channel),
   KEY idx_topic_channels_channel (channel),
@@ -85,4 +86,18 @@ CREATE TABLE IF NOT EXISTS entry_revisions (
   CONSTRAINT fk_entry_revisions_entry
     FOREIGN KEY (entry_id) REFERENCES entries (entry_id)
     ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_turkish_ci;
+
+CREATE TABLE IF NOT EXISTS feed_snapshots (
+  feed_slug VARCHAR(64) NOT NULL,
+  item_rank SMALLINT UNSIGNED NOT NULL,
+  item_type VARCHAR(16) NOT NULL DEFAULT 'topic',
+  eksi_topic_id INT UNSIGNED NOT NULL DEFAULT 0,
+  entry_id BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  title VARCHAR(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_turkish_ci NOT NULL DEFAULT '',
+  href VARCHAR(512) NOT NULL DEFAULT '',
+  captured_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (feed_slug, item_rank),
+  KEY idx_feed_snapshots_topic (feed_slug, eksi_topic_id),
+  KEY idx_feed_snapshots_entry (feed_slug, entry_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_turkish_ci;

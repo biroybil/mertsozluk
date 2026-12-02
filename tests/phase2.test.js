@@ -22,6 +22,7 @@ describe('FAZ 2 — V&V Kapısı 2: Karar Motoru & Backend API Entegrasyon Doğr
     await runMigrations({ silent: true });
     const pool = getPool();
     // Temiz ve deterministik entegrasyon testi başlangıcı
+    await pool.query('DELETE FROM feed_snapshots');
     await pool.query('DELETE FROM entries');
     await pool.query('DELETE FROM topic_channels');
     await pool.query('DELETE FROM topics');

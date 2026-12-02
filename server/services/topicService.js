@@ -1,6 +1,11 @@
 const config = require('../config');
 const { getPool, isPostgres } = require('../db/pool');
-const { classifierService, VALID_CATEGORIES } = require('./classifier');
+const {
+  classifierService,
+  VALID_CATEGORIES,
+  TOPIC_CHANNEL_SLUGS,
+  normalizeTitleKey
+} = require('./classifier');
 const { parseChannelHtml, parseTopicHtml } = require('./htmlParser');
 const { isAllowedEksiUrl, parseTopicUrl } = require('../shared/selectors');
 const { slugifyTr } = require('../../mock-eksi/data');
@@ -12,6 +17,36 @@ const {
 
 // Eşzamanlı aynı başlık isteklerinin çifte AI çağrısı üretmesini önleyen uçuş kilidi
 const inFlightTopicPromises = new Map();
+const lastSnapshotGuard = new Map();
+
+const LIVE_FEED_SLUGS = new Set(['gundem', 'debe', 'basiboslar']);
+const TOPIC_CHANNEL_SET = new Set(TOPIC_CHANNEL_SLUGS);
+
+async function saveTopicChannels(pool, internalTopicId, channelSlugs = [], source = 'eksi') {
+  if (!internalTopicId || !Array.isArray(channelSlugs) || channelSlugs.length === 0) return [];
+  const cleanSource = source === 'ai' ? 'ai' : 'eksi';
+  const saved = [];
+
+  const sql = isPostgres()
+    ? `INSERT INTO topic_channels (topic_id, channel, source)
+       VALUES (?, ?, ?)
+       ON CONFLICT (topic_id, channel) DO UPDATE SET
+         source = CASE WHEN EXCLUDED.source = 'eksi' THEN 'eksi' ELSE topic_channels.source END`
+    : `INSERT INTO topic_channels (topic_id, channel, source)
+       VALUES (?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         source = IF(VALUES(source) = 'eksi', 'eksi', source)`;
+
+  for (const rawSlug of channelSlugs) {
+    const slug = matchKnownChannelSlug(rawSlug);
+    if (!slug) continue;
+    // AI yalnızca 27 konu kanalına etiketleme yapar; gundem / debe / basiboslar ASLA AI ile atanmaz!
+    if (cleanSource === 'ai' && !TOPIC_CHANNEL_SET.has(slug)) continue;
+    await pool.query(sql, [internalTopicId, slug, cleanSource]);
+    if (!saved.includes(slug)) saved.push(slug);
+  }
+  return saved;
+}
 
 function isLocalLoopbackUrl(urlStr) {
   try {
@@ -289,6 +324,7 @@ async function processIncomingEntriesWithRevisions({
   // 2) Yeni entry'ler + Anlamlı değişen (>=%15 fark) entry'ler: TEK BİR toplu AI çağrısı!
   const needsAiBatch = [...brandNewEntries, ...significantEdits];
   let byokWarning = '';
+  let aiTopicChannelsByTitle = new Map();
   if (needsAiBatch.length > 0) {
     const fallbackTitle = defaultTopicTitle || needsAiBatch[0].topicTitle || 'Ekşi Başlığı';
     const decisionsMap = await classifier.classifyEntries(fallbackTitle, needsAiBatch, {
@@ -296,6 +332,9 @@ async function processIncomingEntriesWithRevisions({
     });
     if (decisionsMap && decisionsMap.byokFallbackError) {
       byokWarning = String(decisionsMap.byokFallbackError);
+    }
+    if (decisionsMap && decisionsMap.topicChannelsByTitle instanceof Map) {
+      aiTopicChannelsByTitle = decisionsMap.topicChannelsByTitle;
     }
 
     if (brandNewEntries.length > 0) {
@@ -403,6 +442,7 @@ async function processIncomingEntriesWithRevisions({
     cachedEntriesSkipped,
     minorEditsUpdated: minorEdits.length,
     significantEditsReclassified: significantEdits.length,
+    aiTopicChannelsByTitle,
     ...(byokWarning ? { byokWarning } : {})
   };
 }
@@ -464,6 +504,7 @@ async function upsertTopicAndClassifyEntries({
   channel = 'gundem',
   channels = [],
   replaceChannels = false,
+  enableAiChannelTagging = true,
   classifier = classifierService,
   overrideApiKey = ''
 }) {
@@ -507,13 +548,8 @@ async function upsertTopicAndClassifyEntries({
     await pool.query(`DELETE FROM topic_channels WHERE topic_id = ?`, [topicRow.id]);
   }
 
-  const insertChannelSql = isPostgres()
-    ? `INSERT INTO topic_channels (topic_id, channel) VALUES (?, ?) ON CONFLICT (topic_id, channel) DO NOTHING`
-    : `INSERT IGNORE INTO topic_channels (topic_id, channel) VALUES (?, ?)`;
-
-  for (const chSlug of resolved.channelList) {
-    await pool.query(insertChannelSql, [topicRow.id, chSlug]);
-  }
+  // Birikimli çoklu kanal kaydı (mevcut kanalları silmeden Ekşi kaynaklı kanalları ekler)
+  await saveTopicChannels(pool, topicRow.id, resolved.channelList, 'eksi');
 
   // Gelen entry listesini tekilleştir ve doğrula
   const validEntriesMap = new Map();
@@ -546,9 +582,25 @@ async function upsertTopicAndClassifyEntries({
     overrideApiKey
   });
 
+  // Hibrit Öneri C: Aynı AI çağrısından gelen 27 konu kanalını 0 ekstra istekle birikimli kaydet
+  let aiChannelsApplied = [];
+  if (enableAiChannelTagging && stats.aiTopicChannelsByTitle instanceof Map) {
+    const aiChannels = stats.aiTopicChannelsByTitle.get(normalizeTitleKey(title)) || [];
+    if (aiChannels.length > 0) {
+      aiChannelsApplied = await saveTopicChannels(pool, topicRow.id, aiChannels, 'ai');
+      if (topicRow.channel === 'gundem' && aiChannelsApplied.length > 0) {
+        await pool.query(`UPDATE topics SET channel = ? WHERE id = ? AND channel = 'gundem'`, [
+          aiChannelsApplied[0],
+          topicRow.id
+        ]);
+      }
+    }
+  }
+
   const updatedTopic = await recalculateTopicRatios(pool, topicRow.id);
   return {
     topic: updatedTopic,
+    aiChannels: aiChannelsApplied,
     newEntriesClassified: stats.newEntriesClassified,
     cachedEntriesSkipped: stats.cachedEntriesSkipped,
     minorEditsUpdated: stats.minorEditsUpdated,
@@ -594,6 +646,11 @@ async function syncChannel(channelSlug, { baseUrl = config.eksiBaseUrl, classifi
   const discoveredTopics = parseChannelHtml(channelHtml, cleanBase);
   const boundedTopics = discoveredTopics.slice(0, config.safety.maxTopicsPerSync);
 
+  // Mock/yerel senkronizasyon canlı akış (gundem/basiboslar) için eski snapshot kalıntılarını temizler
+  if (LIVE_FEED_SLUGS.has(slug)) {
+    await getPool().query('DELETE FROM feed_snapshots WHERE feed_slug = ?', [slug]);
+  }
+
   let totalNewEntries = 0;
   let totalCachedEntries = 0;
   const syncedTopics = [];
@@ -613,6 +670,7 @@ async function syncChannel(channelSlug, { baseUrl = config.eksiBaseUrl, classifi
       topic: parsed.topic,
       entries: boundedEntries,
       channel: slug,
+      enableAiChannelTagging: false,
       classifier
     });
 
@@ -694,7 +752,9 @@ async function ingestFromExtension(
     entries,
     channel: resolved.primaryChannel,
     channels: resolved.channelList,
-    replaceChannels: resolved.hasSpecificChannel,
+    // Birikimli çoklu kanal: mevcut kanalları silmez; yalnızca yeni Ekşi/AI kanallarını ekler
+    replaceChannels: false,
+    enableAiChannelTagging: true,
     classifier,
     overrideApiKey
   })
@@ -786,12 +846,7 @@ async function ingestBatchFromExtension(
     const topicRow = tRows[0];
     if (!topicRow) continue;
 
-    const insertChannelSql = isPostgres()
-      ? `INSERT INTO topic_channels (topic_id, channel) VALUES (?, ?) ON CONFLICT (topic_id, channel) DO NOTHING`
-      : `INSERT IGNORE INTO topic_channels (topic_id, channel) VALUES (?, ?)`;
-    for (const chSlug of itemResolved.channelList) {
-      await pool.query(insertChannelSql, [topicRow.id, chSlug]);
-    }
+    await saveTopicChannels(pool, topicRow.id, itemResolved.channelList, 'eksi');
 
     preparedTopics.push(topicRow);
 
@@ -828,6 +883,18 @@ async function ingestBatchFromExtension(
 
   const updatedTopics = [];
   for (const tRow of preparedTopics) {
+    if (stats.aiTopicChannelsByTitle instanceof Map) {
+      const aiChannels = stats.aiTopicChannelsByTitle.get(normalizeTitleKey(tRow.title)) || [];
+      if (aiChannels.length > 0) {
+        const savedAi = await saveTopicChannels(pool, tRow.id, aiChannels, 'ai');
+        if (tRow.channel === 'gundem' && savedAi.length > 0) {
+          await pool.query(`UPDATE topics SET channel = ? WHERE id = ? AND channel = 'gundem'`, [
+            savedAi[0],
+            tRow.id
+          ]);
+        }
+      }
+    }
     const updated = await recalculateTopicRatios(pool, tRow.id);
     if (updated) updatedTopics.push(updated);
   }
@@ -845,9 +912,201 @@ async function ingestBatchFromExtension(
 }
 
 /**
- * GET /api/topics?channel=...&minInfoRatio=0.5
+ * POST /api/feed-snapshot — Pasif Chrome eklentisinin ekranda gördüğü Ekşi sol sütun listesini
+ * (gündem, debe, başıboşlar veya 27 konu kanalı) tek hafif paketle anlık görüntü olarak kaydeder.
+ * - gundem / debe / basiboslar: Son 1. sayfa görüntüsü eskisini atomik değiştirir (düşen başlıklar anında düşer).
+ * - 27 konu kanalı: Mevcut başlıklar için birikimli olarak Ekşi kanal etiketini ('eksi') ekler, eskisini silmez.
  */
-async function listTopics({
+async function saveFeedSnapshot(payload) {
+  if (!payload || typeof payload !== 'object') {
+    const err = new Error('Geçersiz feed-snapshot gövdesi.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const pageUrl = String(payload.url || '').trim();
+  if (!pageUrl || !isAllowedEksiUrl(pageUrl)) {
+    const err = new Error('Gizlilik filtresi: Bu URL kabul edilmiyor.');
+    err.statusCode = 403;
+    throw err;
+  }
+
+  const feedSlug = matchKnownChannelSlug(payload.feed || payload.channel || '');
+  if (!feedSlug) {
+    const err = new Error('Geçersiz akış/kanal adı.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const pageNum = Math.max(1, Number(payload.page || 1) || 1);
+  const rawItems = Array.isArray(payload.items) ? payload.items.slice(0, 80) : [];
+  if (rawItems.length === 0) {
+    return { ok: true, feed: feedSlug, savedCount: 0, linkedExistingTopics: 0, replaced: false };
+  }
+
+  const isDebe = feedSlug === 'debe';
+  const normalizedItems = [];
+  const seenKeys = new Set();
+
+  for (let i = 0; i < rawItems.length; i += 1) {
+    const raw = rawItems[i] || {};
+    const title = String(raw.title || '').replace(/\s+/g, ' ').trim().slice(0, 255);
+    const href = String(raw.href || '').trim().slice(0, 512);
+
+    if (isDebe) {
+      const entryId =
+        Number(raw.entryId) ||
+        parseEntryIdFromInput(href) ||
+        0;
+      if (!Number.isInteger(entryId) || entryId <= 0) continue;
+      const key = `e:${entryId}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      normalizedItems.push({
+        rank: normalizedItems.length + 1,
+        itemType: 'entry',
+        eksiTopicId: Number(raw.eksiTopicId) || 0,
+        entryId,
+        title,
+        href: href || `/entry/${entryId}`
+      });
+    } else {
+      const parsedHref = href ? parseTopicUrl(href) : null;
+      const eksiTopicId = Number(raw.eksiTopicId) || parsedHref?.eksiTopicId || 0;
+      if (!Number.isInteger(eksiTopicId) || eksiTopicId <= 0) continue;
+      const key = `t:${eksiTopicId}`;
+      if (seenKeys.has(key)) continue;
+      seenKeys.add(key);
+      normalizedItems.push({
+        rank: normalizedItems.length + 1,
+        itemType: 'topic',
+        eksiTopicId,
+        entryId: 0,
+        title,
+        href: href || `/${parsedHref?.slug || 'baslik'}--${eksiTopicId}`
+      });
+    }
+  }
+
+  if (normalizedItems.length === 0) {
+    return { ok: true, feed: feedSlug, savedCount: 0, linkedExistingTopics: 0, replaced: false };
+  }
+
+  const pool = getPool();
+  let linkedExistingTopics = 0;
+
+  // 27 konu kanalından birinin sol sütun listesi geldiyse, veritabanında zaten var olan başlıkları
+  // birikimli olarak (eski kanalları silmeden!) bu kanala 'eksi' kaynağıyla bağla.
+  if (TOPIC_CHANNEL_SET.has(feedSlug)) {
+    const topicIds = normalizedItems.map((it) => it.eksiTopicId).filter((id) => id > 0);
+    if (topicIds.length > 0) {
+      const [existingTopics] = await pool.query(
+        `SELECT id, channel FROM topics WHERE eksi_topic_id IN (?)`,
+        [topicIds]
+      );
+      for (const tRow of existingTopics) {
+        await saveTopicChannels(pool, tRow.id, [feedSlug], 'eksi');
+        if (tRow.channel === 'gundem') {
+          await pool.query(`UPDATE topics SET channel = ? WHERE id = ? AND channel = 'gundem'`, [
+            feedSlug,
+            tRow.id
+          ]);
+        }
+        linkedExistingTopics += 1;
+      }
+    }
+  }
+
+  // Yalnızca 1. sayfa ana snapshot'ı günceller (2. sayfa listesi 1. sayfayı ezmez!)
+  if (pageNum !== 1) {
+    return {
+      ok: true,
+      feed: feedSlug,
+      savedCount: 0,
+      linkedExistingTopics,
+      replaced: false,
+      reason: 'non_first_page'
+    };
+  }
+
+  // Kısa aralıkta birebir aynı listenin tekrar yazılmasını önle (test ortamında kapalı)
+  const signature = normalizedItems.map((it) => (isDebe ? it.entryId : it.eksiTopicId)).join(',');
+  const now = Date.now();
+  const prevGuard = lastSnapshotGuard.get(feedSlug);
+  if (
+    !config.isTestEnv &&
+    prevGuard &&
+    prevGuard.signature === signature &&
+    now - prevGuard.ts < 15000
+  ) {
+    return {
+      ok: true,
+      feed: feedSlug,
+      savedCount: normalizedItems.length,
+      linkedExistingTopics,
+      replaced: false,
+      reason: 'dedup_recent'
+    };
+  }
+
+  // Yarım yüklenmiş DOM koruması: Son 10 dk içinde >=15 öğelik tam snapshot varsa,
+  // çok küçük (<10 ve üçte birinden az) bir liste mevcut canlı listeyi ezmesin.
+  const [existingSnapMeta] = await pool.query(
+    `SELECT COUNT(*) AS cnt, MAX(captured_at) AS latest_ts FROM feed_snapshots WHERE feed_slug = ?`,
+    [feedSlug]
+  );
+  const existingCnt = Number(existingSnapMeta[0]?.cnt || 0);
+  const existingTs = existingSnapMeta[0]?.latest_ts
+    ? new Date(existingSnapMeta[0].latest_ts).getTime()
+    : 0;
+  if (
+    existingCnt >= 15 &&
+    now - existingTs < 10 * 60 * 1000 &&
+    normalizedItems.length < Math.min(10, Math.floor(existingCnt / 3))
+  ) {
+    return {
+      ok: true,
+      feed: feedSlug,
+      savedCount: 0,
+      linkedExistingTopics,
+      replaced: false,
+      reason: 'partial_list_ignored'
+    };
+  }
+
+  await pool.query(`DELETE FROM feed_snapshots WHERE feed_slug = ?`, [feedSlug]);
+  const insertValues = normalizedItems.map((it) => [
+    feedSlug,
+    it.rank,
+    it.itemType,
+    it.eksiTopicId,
+    it.entryId,
+    it.title,
+    it.href
+  ]);
+
+  await pool.query(
+    `INSERT INTO feed_snapshots (
+       feed_slug, item_rank, item_type, eksi_topic_id, entry_id, title, href
+     ) VALUES ?`,
+    [insertValues]
+  );
+
+  lastSnapshotGuard.set(feedSlug, { signature, ts: now });
+
+  return {
+    ok: true,
+    feed: feedSlug,
+    savedCount: normalizedItems.length,
+    linkedExistingTopics,
+    replaced: true
+  };
+}
+
+/**
+ * GET /api/topics?channel=...&minInfoRatio=0.5 (Snapshot metaverisiyle birlikte)
+ */
+async function listTopicsWithMeta({
   channel = 'gundem',
   minInfoRatio = config.highDensityThreshold,
   baseUrl = config.eksiBaseUrl
@@ -857,32 +1116,268 @@ async function listTopics({
   const minRatio = Number.isFinite(Number(minInfoRatio)) ? Number(minInfoRatio) : config.highDensityThreshold;
   const sourceClause = buildSourceFilterSql('t', baseUrl);
 
-  let query;
-  let params;
-
   if (slug === 'all' || slug === 'yogun') {
-    query = `
-      SELECT t.*
-      FROM topics t
-      WHERE t.entry_count > 0 AND t.info_ratio >= ?${sourceClause}
-      ORDER BY t.info_ratio DESC, t.entry_count DESC, t.eksi_topic_id ASC
-    `;
-    params = [minRatio];
-  } else {
-    query = `
-      SELECT DISTINCT t.*
-      FROM topics t
-      LEFT JOIN topic_channels tc ON tc.topic_id = t.id
-      WHERE t.entry_count > 0
-        AND (t.channel = ? OR tc.channel = ?)
-        AND t.info_ratio >= ?${sourceClause}
-      ORDER BY t.info_ratio DESC, t.entry_count DESC, t.eksi_topic_id ASC
-    `;
-    params = [slug, slug, minRatio];
+    const [rows] = await pool.query(
+      `SELECT t.*
+       FROM topics t
+       WHERE t.entry_count > 0 AND t.info_ratio >= ?${sourceClause}
+       ORDER BY t.info_ratio DESC, t.entry_count DESC, t.eksi_topic_id ASC`,
+      [minRatio]
+    );
+    return {
+      topics: rows.map(formatTopicRow),
+      snapshot: { hasSnapshot: false, feed: slug }
+    };
   }
 
-  const [rows] = await pool.query(query, params);
-  return rows.map(formatTopicRow);
+  // Canlı akışlar (gündem, başıboşlar): Son feed_snapshots görüntüsü varsa YALNIZCA o listedeki başlıkları Ekşi sırasıyla döndür!
+  if (slug === 'gundem' || slug === 'basiboslar') {
+    const [snapStatsRows] = await pool.query(
+      `SELECT COUNT(*) AS total_cnt, MAX(captured_at) AS captured_at
+       FROM feed_snapshots
+       WHERE feed_slug = ? AND item_type = 'topic'`,
+      [slug]
+    );
+    const totalInFeed = Number(snapStatsRows[0]?.total_cnt || 0);
+    if (totalInFeed > 0) {
+      const [analyzedRows] = await pool.query(
+        `SELECT COUNT(*) AS cnt
+         FROM feed_snapshots fs
+         INNER JOIN topics t ON t.eksi_topic_id = fs.eksi_topic_id
+         WHERE fs.feed_slug = ? AND fs.item_type = 'topic' AND t.entry_count > 0${sourceClause}`,
+        [slug]
+      );
+      const analyzedInFeed = Number(analyzedRows[0]?.cnt || 0);
+
+      const [liveRows] = await pool.query(
+        `SELECT t.*, fs.item_rank AS _feed_rank
+         FROM feed_snapshots fs
+         INNER JOIN topics t ON t.eksi_topic_id = fs.eksi_topic_id
+         WHERE fs.feed_slug = ?
+           AND fs.item_type = 'topic'
+           AND t.entry_count > 0
+           AND t.info_ratio >= ?${sourceClause}
+         ORDER BY fs.item_rank ASC`,
+        [slug, minRatio]
+      );
+
+      const topics = liveRows.map((row) => ({
+        ...formatTopicRow(row),
+        feedRank: Number(row._feed_rank || 0)
+      }));
+
+      return {
+        topics,
+        snapshot: {
+          hasSnapshot: true,
+          feed: slug,
+          totalInFeed,
+          analyzedInFeed,
+          highDensityInFeed: topics.length,
+          capturedAt: snapStatsRows[0]?.captured_at || null
+        }
+      };
+    }
+  }
+
+  // 27 konu kanalı (veya snapshot henüz oluşmamışsa yerel mock yedeği):
+  // Birikimli çoklu kanal tablosu (hem 'eksi' hem 'ai' kaynaklı etiketler)
+  const [rows] = await pool.query(
+    `SELECT DISTINCT t.*
+     FROM topics t
+     LEFT JOIN topic_channels tc ON tc.topic_id = t.id
+     WHERE t.entry_count > 0
+       AND (t.channel = ? OR tc.channel = ?)
+       AND t.info_ratio >= ?${sourceClause}
+     ORDER BY t.info_ratio DESC, t.entry_count DESC, t.eksi_topic_id ASC`,
+    [slug, slug, minRatio]
+  );
+
+  const topics = rows.map(formatTopicRow);
+  return {
+    topics,
+    snapshot: {
+      hasSnapshot: false,
+      feed: slug,
+      totalInFeed: 0,
+      analyzedInFeed: 0,
+      highDensityInFeed: topics.length,
+      capturedAt: null
+    }
+  };
+}
+
+async function listTopics(opts = {}) {
+  const { topics } = await listTopicsWithMeta(opts);
+  return topics;
+}
+
+/**
+ * GET /api/debe?includeAll=0|1 — Ekşi DEBE canlı snapshot'ındaki tekil entry'leri Ekşi sırasıyla döner.
+ * Varsayılan olarak bilgi yoğunluğu yüksek (category='bilgi' veya prob_bilgi>=0.5) DEBE entry'lerini listeler.
+ */
+async function listDebeEntries({ includeAll = false, baseUrl = config.eksiBaseUrl } = {}) {
+  const pool = getPool();
+  const cleanBase = String(baseUrl || config.eksiBaseUrl).replace(/\/+$/, '');
+  const sourceClause = buildSourceFilterSql('t', cleanBase);
+
+  const [snapRows] = await pool.query(
+    `SELECT item_rank, entry_id, eksi_topic_id, title, href, captured_at
+     FROM feed_snapshots
+     WHERE feed_slug = 'debe' AND item_type = 'entry'
+     ORDER BY item_rank ASC`
+  );
+
+  if (snapRows.length > 0) {
+    const entryIds = snapRows.map((r) => Number(r.entry_id)).filter((id) => id > 0);
+    const [matchedRows] =
+      entryIds.length > 0
+        ? await pool.query(
+            `SELECT e.*, t.eksi_topic_id AS _eksi_topic_id, t.slug AS _topic_slug,
+                    t.title AS _topic_title, t.channel AS _topic_channel,
+                    t.source_url AS _topic_source_url, t.entry_count AS _topic_entry_count,
+                    t.info_ratio AS _topic_info_ratio, t.humor_ratio AS _topic_humor_ratio,
+                    t.irony_ratio AS _topic_irony_ratio, t.complaint_ratio AS _topic_complaint_ratio
+             FROM entries e
+             INNER JOIN topics t ON t.id = e.topic_id
+             WHERE e.entry_id IN (?)${sourceClause}`,
+            [entryIds]
+          )
+        : [[]];
+
+    const byEntryId = new Map();
+    for (const r of matchedRows) {
+      byEntryId.set(Number(r.entry_id), r);
+    }
+
+    const allAnalyzed = [];
+    const pendingItems = [];
+
+    for (const snap of snapRows) {
+      const eId = Number(snap.entry_id);
+      const row = byEntryId.get(eId);
+      if (!row) {
+        if (pendingItems.length < 15) {
+          pendingItems.push({
+            rank: Number(snap.item_rank),
+            entryId: eId,
+            title: snap.title || `Entry #${eId}`,
+            eksiEntryUrl: `${cleanBase}/entry/${eId}`
+          });
+        }
+        continue;
+      }
+
+      const formattedEntry = formatEntryRow(row);
+      const formattedTopic = formatTopicRow({
+        id: row.topic_id,
+        eksi_topic_id: row._eksi_topic_id,
+        slug: row._topic_slug,
+        title: row._topic_title,
+        channel: row._topic_channel,
+        source_url: row._topic_source_url,
+        entry_count: row._topic_entry_count,
+        info_ratio: row._topic_info_ratio,
+        humor_ratio: row._topic_humor_ratio,
+        irony_ratio: row._topic_irony_ratio,
+        complaint_ratio: row._topic_complaint_ratio
+      });
+
+      const isHighInfo =
+        formattedEntry.category === 'bilgi' || formattedEntry.probabilities.bilgi >= 0.5;
+
+      allAnalyzed.push({
+        ...formattedEntry,
+        rank: Number(snap.item_rank),
+        isHighInfo,
+        topicTitle: formattedTopic.title,
+        eksiTopicId: formattedTopic.eksiTopicId,
+        topicChannel: formattedTopic.channel,
+        topicInfoRatio: formattedTopic.infoRatio,
+        topicIsHighDensity: formattedTopic.isHighDensity,
+        topicEksiUrl: formattedTopic.eksiUrl
+      });
+    }
+
+    const highInfoEntries = allAnalyzed.filter((e) => e.isHighInfo);
+    return {
+      ok: true,
+      feed: 'debe',
+      includeAll: Boolean(includeAll),
+      snapshot: {
+        hasSnapshot: true,
+        feed: 'debe',
+        totalInFeed: snapRows.length,
+        analyzedInFeed: allAnalyzed.length,
+        highInfoInFeed: highInfoEntries.length,
+        capturedAt: snapRows[0]?.captured_at || null
+      },
+      entries: includeAll ? allAnalyzed : highInfoEntries,
+      pendingItems
+    };
+  }
+
+  // Henüz canlı DEBE snapshot'ı alınmamışsa, 'debe' olarak etiketlenmiş başlıklardaki entry'leri yedek olarak döndür
+  const [fallbackRows] = await pool.query(
+    `SELECT DISTINCT e.*, t.eksi_topic_id AS _eksi_topic_id, t.slug AS _topic_slug,
+            t.title AS _topic_title, t.channel AS _topic_channel,
+            t.source_url AS _topic_source_url, t.entry_count AS _topic_entry_count,
+            t.info_ratio AS _topic_info_ratio, t.humor_ratio AS _topic_humor_ratio,
+            t.irony_ratio AS _topic_irony_ratio, t.complaint_ratio AS _topic_complaint_ratio
+     FROM entries e
+     INNER JOIN topics t ON t.id = e.topic_id
+     LEFT JOIN topic_channels tc ON tc.topic_id = t.id
+     WHERE (t.channel = 'debe' OR tc.channel = 'debe')${sourceClause}
+     ORDER BY e.score DESC, e.entry_id DESC
+     LIMIT 50`
+  );
+
+  const fallbackAll = fallbackRows.map((row, idx) => {
+    const formattedEntry = formatEntryRow(row);
+    const formattedTopic = formatTopicRow({
+      id: row.topic_id,
+      eksi_topic_id: row._eksi_topic_id,
+      slug: row._topic_slug,
+      title: row._topic_title,
+      channel: row._topic_channel,
+      source_url: row._topic_source_url,
+      entry_count: row._topic_entry_count,
+      info_ratio: row._topic_info_ratio,
+      humor_ratio: row._topic_humor_ratio,
+      irony_ratio: row._topic_irony_ratio,
+      complaint_ratio: row._topic_complaint_ratio
+    });
+    const isHighInfo =
+      formattedEntry.category === 'bilgi' || formattedEntry.probabilities.bilgi >= 0.5;
+    return {
+      ...formattedEntry,
+      rank: idx + 1,
+      isHighInfo,
+      topicTitle: formattedTopic.title,
+      eksiTopicId: formattedTopic.eksiTopicId,
+      topicChannel: formattedTopic.channel,
+      topicInfoRatio: formattedTopic.infoRatio,
+      topicIsHighDensity: formattedTopic.isHighDensity,
+      topicEksiUrl: formattedTopic.eksiUrl
+    };
+  });
+
+  const fallbackHigh = fallbackAll.filter((e) => e.isHighInfo);
+  return {
+    ok: true,
+    feed: 'debe',
+    includeAll: Boolean(includeAll),
+    snapshot: {
+      hasSnapshot: false,
+      feed: 'debe',
+      totalInFeed: 0,
+      analyzedInFeed: fallbackAll.length,
+      highInfoInFeed: fallbackHigh.length,
+      capturedAt: null
+    },
+    entries: includeAll ? fallbackAll : fallbackHigh,
+    pendingItems: []
+  };
 }
 
 /**
@@ -1573,7 +2068,10 @@ module.exports = {
   syncChannel,
   ingestFromExtension,
   ingestBatchFromExtension,
+  saveFeedSnapshot,
   listTopics,
+  listTopicsWithMeta,
+  listDebeEntries,
   getTopicEntries,
   getEntryRevisions,
   getSampleEntries,

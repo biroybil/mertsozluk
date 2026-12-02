@@ -28,6 +28,7 @@ CREATE INDEX IF NOT EXISTS idx_topics_slug
 CREATE TABLE IF NOT EXISTS topic_channels (
   topic_id INTEGER NOT NULL REFERENCES topics (id) ON DELETE CASCADE,
   channel VARCHAR(64) NOT NULL,
+  source VARCHAR(16) NOT NULL DEFAULT 'eksi',
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   PRIMARY KEY (topic_id, channel)
 );
@@ -81,3 +82,21 @@ CREATE TABLE IF NOT EXISTS entry_revisions (
 
 CREATE INDEX IF NOT EXISTS idx_entry_revisions_entry
   ON entry_revisions (entry_id, revision_no DESC);
+
+CREATE TABLE IF NOT EXISTS feed_snapshots (
+  feed_slug VARCHAR(64) NOT NULL,
+  item_rank SMALLINT NOT NULL,
+  item_type VARCHAR(16) NOT NULL DEFAULT 'topic',
+  eksi_topic_id INTEGER NOT NULL DEFAULT 0,
+  entry_id BIGINT NOT NULL DEFAULT 0,
+  title VARCHAR(255) NOT NULL DEFAULT '',
+  href VARCHAR(512) NOT NULL DEFAULT '',
+  captured_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (feed_slug, item_rank)
+);
+
+CREATE INDEX IF NOT EXISTS idx_feed_snapshots_topic
+  ON feed_snapshots (feed_slug, eksi_topic_id);
+
+CREATE INDEX IF NOT EXISTS idx_feed_snapshots_entry
+  ON feed_snapshots (feed_slug, entry_id);

@@ -2,6 +2,86 @@ const config = require('../config');
 
 const VALID_CATEGORIES = ['bilgi', 'mizah', 'ironi', 'yakinma'];
 const BATCH_CHUNK_SIZE = 15;
+const TOPIC_CHANNEL_SLUGS = (config.allChannels || config.channels || [])
+  .filter((c) => c.group === 'channel')
+  .map((c) => c.slug);
+
+function normalizeChannelKey(raw) {
+  return String(raw || '')
+    .trim()
+    .toLocaleLowerCase('tr-TR')
+    .replace(/ğ/g, 'g')
+    .replace(/ü/g, 'u')
+    .replace(/ş/g, 's')
+    .replace(/ı/g, 'i')
+    .replace(/ö/g, 'o')
+    .replace(/ç/g, 'c')
+    .replace(/^#+/, '')
+    .replace(/\s+/g, '-')
+    .replace(/[^a-z0-9-]/g, '');
+}
+
+function normalizeTitleKey(raw) {
+  return String(raw || '')
+    .trim()
+    .toLocaleLowerCase('tr-TR')
+    .replace(/\s+/g, ' ');
+}
+
+function normalizeTopicChannels(rawList) {
+  if (!Array.isArray(rawList)) return [];
+  const validSet = new Set(TOPIC_CHANNEL_SLUGS);
+  const out = [];
+  for (const item of rawList) {
+    const slug = normalizeChannelKey(item);
+    if (slug && validSet.has(slug) && !out.includes(slug)) {
+      out.push(slug);
+      if (out.length >= 3) break;
+    }
+  }
+  return out;
+}
+
+const LOCAL_CHANNEL_RULES = [
+  { slug: 'teknoloji', re: /\b(yapay zeka|yazılım|algoritma|donanım|işlemci|snapdragon|iphone|samsung|android|linux|sunucu|veritabanı|kodlama|programlama|gpu|cpu|mikroçip|siber|bulut|uygulama|api|javascript|python|telefon|bilgisayar)\b/i },
+  { slug: 'bilim', re: /\b(kuantum|fizik|biyoloji|kimya|astronomi|uzay|genetik|evrim|nörobilim|deney|akademik|bilimsel|molekül|atom|teleskop|nasa|cern)\b/i },
+  { slug: 'ekonomi', re: /\b(enflasyon|faiz|merkez bankası|döviz|dolar|euro|borsa|ekonomi|vergi|maaş|asgari ücret|bütçe|yatırım|kredi|tahvil|tüfe|gsyh)\b/i },
+  { slug: 'kripto', re: /\b(bitcoin|ethereum|kripto|blockchain|blokzincir|altcoin|binance|usdt|solana|web3|nft)\b/i },
+  { slug: 'otomotiv', re: /\b(otomobil|araba|elektrikli araç|batarya|togg|tesla|bmw|mercedes|volkswagen|motor hacmi|şanzıman|lastik|suv|otomotiv)\b/i },
+  { slug: 'motosiklet', re: /\b(motosiklet|motorcu|kask|cc motor|chopper|enduro|yamaha|ducati|honda motor)\b/i },
+  { slug: 'havacilik', re: /\b(uçak|havayolu|thy|boeing|airbus|pilot|havalimanı|havacılık|jet motoru|radar)\b/i },
+  { slug: 'saglik', re: /\b(sağlık|hastane|doktor|tedavi|ilaç|ameliyat|beslenme|vitamin|bağışıklık|tansiyon|diyabet|psikoloji|terapi|uyku)\b/i },
+  { slug: 'spor', re: /\b(futbol|basketbol|voleybol|tenis|galatasaray|fenerbahçe|beşiktaş|trabzonspor|şampiyonlar ligi|olimpiyat|antrenman|maraton|laktat|aerobik|spor)\b/i },
+  { slug: 'tarih', re: /\b(tarih|osmanlı|roma imparatorluğu|antik|arkeoloji|savaş tarihi|devrim|cumhuriyet tarihi|yüzyıl|kronoloji)\b/i },
+  { slug: 'sinema', re: /\b(sinema|film|yönetmen|senaryo|oscar|oyunculuk|vizyon|belgesel|fragman)\b/i },
+  { slug: 'tv', re: /\b(dizi|televizyon|netflix|sezon finali|bölüm|yayın akışı|reyting)\b/i },
+  { slug: 'edebiyat', re: /\b(kitap|roman|yazar|şiir|edebiyat|öykü|çeviri|yayınevi|kütüphane)\b/i },
+  { slug: 'muzik', re: /\b(müzik|albüm|şarkı|konser|orkestra|gitar|piyano|spotify|vokal|beste)\b/i },
+  { slug: 'sanat', re: /\b(resim|heykel|tiyatro|müze|sergi|opera|bale|mimari|estetik|sanat)\b/i },
+  { slug: 'oyun', re: /\b(bilgisayar oyunu|playstation|xbox|nintendo|steam|espor|rpg|fps|oyun motoru|gta|witcher)\b/i },
+  { slug: 'egitim', re: /\b(üniversite|yks|lgs|kpss|öğretmen|öğrenci|müfredat|okul|fakülte|yüksek lisans|doktora|eğitim)\b/i },
+  { slug: 'siyaset', re: /\b(seçim|meclis|parlamento|bakanlık|belediye|diplomasi|anayasa|siyaset|hükümet|muhalefet)\b/i },
+  { slug: 'haber', re: /\b(son dakika|resmi gazete|açıklama yaptı|deprem|yangın|operasyon|soruşturma)\b/i },
+  { slug: 'seyahat', re: /\b(seyahat|gezi|tatil|vize|pasaport|otel|uçuş|rota|kamp|turizm)\b/i },
+  { slug: 'iliskiler', re: /\b(sevgili|evlilik|flört|ayrılık|ilişki|boşanma|aldatma|arkadaşlık)\b/i },
+  { slug: 'moda', re: /\b(moda|giyim|kombin|kumaş|ayakkabı|parfüm|tasarım giyim)\b/i },
+  { slug: 'magazin', re: /\b(magazin|ünlü|oyuncu çift|paparazzi|dedikodu)\b/i },
+  { slug: 'eksi-sozluk', re: /\b(ekşi sözlük|sözlük yazarı|çaylak|debe|entry silinmesi|moderasyon)\b/i },
+  { slug: 'spoiler', re: /\b(spoiler|sürpriz bozan|final sahnesi)\b/i },
+  { slug: 'anket', re: /\b(anket|en sevdiğiniz|en iyi .* hangisi|tercih edersiniz)\b/i }
+];
+
+function inferTopicChannelsLocally(topicTitle, sampleTexts = []) {
+  const haystack = `${topicTitle || ''} ${sampleTexts.slice(0, 3).join(' ')}`;
+  const matched = [];
+  for (const rule of LOCAL_CHANNEL_RULES) {
+    if (rule.re.test(haystack)) {
+      matched.push(rule.slug);
+      if (matched.length >= 2) break;
+    }
+  }
+  return matched;
+}
 
 /**
  * Model adına göre Jev System-1 hızında (sıfır/minimum düşünme gecikmeli) thinkingConfig üretir.
@@ -216,9 +296,25 @@ class MockClassifierAdapter {
 
   async classifyBatch(topicTitle, entries) {
     const map = new Map();
+    const byTitleSamples = new Map();
     for (const entry of entries) {
-      map.set(Number(entry.entryId), this.classifyOne(entry.topicTitle || topicTitle, entry.content));
+      const title = entry.topicTitle || topicTitle || '';
+      map.set(Number(entry.entryId), this.classifyOne(title, entry.content));
+      const key = normalizeTitleKey(title);
+      if (key) {
+        if (!byTitleSamples.has(key)) byTitleSamples.set(key, { title, texts: [] });
+        byTitleSamples.get(key).texts.push(String(entry.content || ''));
+      }
     }
+    const topicChannelsByTitle = new Map();
+    for (const [key, info] of byTitleSamples.entries()) {
+      const inferred = inferTopicChannelsLocally(info.title, info.texts);
+      if (inferred.length > 0) {
+        topicChannelsByTitle.set(key, inferred);
+      }
+    }
+    map.topicChannelsByTitle = topicChannelsByTitle;
+    map.topicChannels = topicChannelsByTitle.get(normalizeTitleKey(topicTitle)) || [];
     return map;
   }
 }
@@ -242,6 +338,20 @@ class GeminiClassifierAdapter {
       type: 'OBJECT',
       required: ['decisions'],
       properties: {
+        topicChannels: {
+          type: 'ARRAY',
+          items: {
+            type: 'OBJECT',
+            required: ['topicTitle', 'channels'],
+            properties: {
+              topicTitle: { type: 'STRING' },
+              channels: {
+                type: 'ARRAY',
+                items: { type: 'STRING', enum: TOPIC_CHANNEL_SLUGS }
+              }
+            }
+          }
+        },
         decisions: {
           type: 'ARRAY',
           items: {
@@ -294,7 +404,8 @@ class GeminiClassifierAdapter {
       'Uzun açıklama yapma; her yorumu mutlaka verilen [Başlık] + [Yorum] bağlamıyla değerlendir.',
       'Kategoriler: bilgi (somut bilgi, teknik/akademik analiz, rehber, geliştirici içerik), mizah (espri, geyik, komik benzetme), ironi (iğneleme, tersinleme, dalga geçme, (!)), yakinma (kişisel sitem, öfke, şikayet, trol).',
       'score: 1 ile 10 arası entelektüel ve bilgilendirici katkı puanı (tamsayı).',
-      'probabilities: 4 kategorinin toplamı tam 1.0 olacak olasılık ağırlıkları.'
+      'probabilities: 4 kategorinin toplamı tam 1.0 olacak olasılık ağırlıkları.',
+      `topicChannels: Girdideki her farklı başlık için yalnızca şu 27 Ekşi konu kanalından en uygun 1 veya 2 tanesini seç (gundem/debe/basiboslar asla yazma): ${TOPIC_CHANNEL_SLUGS.join(', ')}.`
     ].join(' ');
 
     const generationConfig = {
@@ -374,6 +485,28 @@ class GeminiClassifierAdapter {
       }
     }
 
+    const topicChannelsByTitle = new Map();
+    if (Array.isArray(parsed?.topicChannels)) {
+      if (parsed.topicChannels.every((x) => typeof x === 'string')) {
+        const clean = normalizeTopicChannels(parsed.topicChannels);
+        if (clean.length > 0 && topicTitle) {
+          topicChannelsByTitle.set(normalizeTitleKey(topicTitle), clean);
+        }
+      } else {
+        for (const tc of parsed.topicChannels) {
+          if (!tc || typeof tc !== 'object') continue;
+          const tKey = normalizeTitleKey(tc.topicTitle || topicTitle);
+          const clean = normalizeTopicChannels(tc.channels);
+          if (tKey && clean.length > 0) {
+            const prev = topicChannelsByTitle.get(tKey) || [];
+            topicChannelsByTitle.set(tKey, Array.from(new Set([...prev, ...clean])).slice(0, 3));
+          }
+        }
+      }
+    }
+    resultMap.topicChannelsByTitle = topicChannelsByTitle;
+    resultMap.topicChannels = topicChannelsByTitle.get(normalizeTitleKey(topicTitle)) || [];
+
     if (!strict && this.fallbackAdapter) {
       for (const entry of chunk) {
         const id = Number(entry.entryId);
@@ -391,13 +524,22 @@ class GeminiClassifierAdapter {
 
   async classifyBatch(topicTitle, entries, hooks = {}) {
     const combined = new Map();
+    const mergedChannelsByTitle = new Map();
     for (let i = 0; i < entries.length; i += BATCH_CHUNK_SIZE) {
       const chunk = entries.slice(i, i + BATCH_CHUNK_SIZE);
       const chunkResult = await this.classifyChunk(topicTitle, chunk, hooks);
       for (const [k, v] of chunkResult.entries()) {
         combined.set(k, v);
       }
+      if (chunkResult.topicChannelsByTitle instanceof Map) {
+        for (const [tKey, chs] of chunkResult.topicChannelsByTitle.entries()) {
+          const prev = mergedChannelsByTitle.get(tKey) || [];
+          mergedChannelsByTitle.set(tKey, Array.from(new Set([...prev, ...chs])).slice(0, 3));
+        }
+      }
     }
+    combined.topicChannelsByTitle = mergedChannelsByTitle;
+    combined.topicChannels = mergedChannelsByTitle.get(normalizeTitleKey(topicTitle)) || [];
     return combined;
   }
 }
@@ -731,9 +873,13 @@ const classifierService = new ClassifierService();
 
 module.exports = {
   VALID_CATEGORIES,
+  TOPIC_CHANNEL_SLUGS,
   BATCH_CHUNK_SIZE,
   buildSystem1ThinkingConfig,
   normalizeDecision,
+  normalizeTopicChannels,
+  normalizeTitleKey,
+  inferTopicChannelsLocally,
   MockClassifierAdapter,
   GeminiClassifierAdapter,
   JevClassifierAdapter,

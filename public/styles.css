@@ -1348,4 +1348,117 @@ body {
   line-height: 1.5;
 }
 
+/* Canlı Akış Snapshot Bandı & DEBE Entry Akışı */
+.snapshot-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  color: #166534;
+  border-radius: 10px;
+  padding: 10px 14px;
+  margin-bottom: 14px;
+  font-size: 0.83rem;
+}
+
+.snapshot-bar-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.snapshot-live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #16a34a;
+  flex-shrink: 0;
+}
+
+.snapshot-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+  cursor: pointer;
+  color: #14532d;
+  white-space: nowrap;
+}
+
+.debe-entry-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.debe-rank-pill {
+  font-size: 0.74rem;
+  font-weight: 800;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: #0f172a;
+  color: #f8fafc;
+}
+
+.debe-topic-btn {
+  border: none;
+  background: none;
+  padding: 0;
+  margin: 0 0 8px;
+  color: var(--brand);
+  font-size: 1rem;
+  font-weight: 800;
+  text-align: left;
+  cursor: pointer;
+  display: inline-block;
+}
+
+.debe-topic-btn:hover {
+  text-decoration: underline;
+}
+
+.debe-pending-box {
+  background: var(--surface);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  margin-top: 6px;
+}
+
+.debe-pending-title {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text);
+  margin: 0 0 10px;
+}
+
+.debe-pending-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.debe-pending-chip {
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-align: left;
+}
+
+.debe-pending-chip:hover {
+  border-color: var(--brand);
+  background: var(--brand-soft);
+  color: var(--brand);
+}
+
+
 

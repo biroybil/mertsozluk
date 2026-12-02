@@ -26,6 +26,7 @@ describe('FAZ 6 — Mert Sözlük Üretim Güvenliği, Supabase (PG) Adaptörü,
   before(async () => {
     await runMigrations({ silent: true });
     const pool = getPool();
+    await pool.query('DELETE FROM feed_snapshots');
     await pool.query('DELETE FROM entry_revisions');
     await pool.query('DELETE FROM entries');
     await pool.query('DELETE FROM topic_channels');
@@ -65,6 +66,7 @@ describe('FAZ 6 — Mert Sözlük Üretim Güvenliği, Supabase (PG) Adaptörü,
   });
 
   after(async () => {
+    await getPool().query('DELETE FROM feed_snapshots').catch(() => {});
     if (prodServer) await new Promise((r) => prodServer.close(r));
     if (mockEksi?.server) await new Promise((r) => mockEksi.server.close(r));
     await closePool();
@@ -306,36 +308,32 @@ describe('FAZ 6 — Mert Sözlük Üretim Güvenliği, Supabase (PG) Adaptörü,
     assert.equal(extracted.channel, 'spor', '#hidden-channels içindeki teknoloji yerine gerçek #spor seçilmeli');
     assert.deepEqual(extracted.channels, ['spor', 'saglik'], 'Çoklu kanallar Türkçe normalizasyonla çıkarılmalı');
 
-    // Önce yanlışlıkla 'teknoloji' olarak gelmiş gibi kaydet, sonra gerçek çıkarımla tekrar besle
+    // Birikimli çoklu kanal: başlık önce #ekonomi ile gelse bile sonra #spor + #saglik eklenince hepsi korunmalı!
     const fakeKey = 'AIzaSyChannelCorrectionTestKey123';
-    const wrongIngest = await fetch(`${prodApiUrl}/api/ingest`, {
+    const firstIngest = await fetch(`${prodApiUrl}/api/ingest`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-User-Gemini-Key': fakeKey },
-      body: JSON.stringify({ ...extracted, channel: 'teknoloji', channels: ['teknoloji'] })
+      body: JSON.stringify({ ...extracted, channel: 'ekonomi', channels: ['ekonomi'] })
     });
-    assert.equal(wrongIngest.status, 200);
+    assert.equal(firstIngest.status, 200);
 
-    const correctedIngest = await fetch(`${prodApiUrl}/api/ingest`, {
+    const secondIngest = await fetch(`${prodApiUrl}/api/ingest`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-User-Gemini-Key': fakeKey },
       body: JSON.stringify(extracted)
     });
-    assert.equal(correctedIngest.status, 200);
+    assert.equal(secondIngest.status, 200);
 
-    // #spor ve #saglik kanallarında ve #yogun görünümünde görünmeli; #teknoloji'den temizlenmiş olmalı!
+    // #spor, #saglik, #ekonomi ve #yogun görünümlerinin hepsinde görünmeli (birikimli çoklu kanal!)
     const sporList = await (await fetch(`${prodApiUrl}/api/topics?channel=spor&minInfoRatio=0.5`)).json();
     const saglikList = await (await fetch(`${prodApiUrl}/api/topics?channel=saglik&minInfoRatio=0.5`)).json();
+    const ekonomiList = await (await fetch(`${prodApiUrl}/api/topics?channel=ekonomi&minInfoRatio=0.5`)).json();
     const yogunList = await (await fetch(`${prodApiUrl}/api/topics?channel=yogun&minInfoRatio=0.5`)).json();
-    const tekList = await (await fetch(`${prodApiUrl}/api/topics?channel=teknoloji&minInfoRatio=0.5`)).json();
 
     assert.ok(sporList.topics.some((t) => t.eksiTopicId === 991234), '#spor kanalında görünmeli');
     assert.ok(saglikList.topics.some((t) => t.eksiTopicId === 991234), '#saglik kanalında görünmeli');
+    assert.ok(ekonomiList.topics.some((t) => t.eksiTopicId === 991234), 'Önceki #ekonomi kanalı silinmeden korunmalı');
     assert.ok(yogunList.topics.some((t) => t.eksiTopicId === 991234), '#yoğun sayfasında görünmeli');
-    assert.equal(
-      tekList.topics.some((t) => t.eksiTopicId === 991234),
-      false,
-      'Eski yanlış #teknoloji kaydı temizlenmiş olmalı'
-    );
   });
 
   it('BYOK Sertleştirme: geçersiz ASCII dışı anahtar reddedilmeli ve bozuk BYOK anahtarında sunucu gerçek adaptörü öncelikli yedek olmalı', async () => {
@@ -472,7 +470,7 @@ describe('FAZ 6 — Mert Sözlük Üretim Güvenliği, Supabase (PG) Adaptörü,
     domDebe.window.close();
     assert.equal(extractedDebe.channel, 'debe', 'DEBE sayfasından açılan başlık debe akışına atanmalı');
 
-    // 6) Backend ingest: Önce yanlışlıkla 'gundem' olarak kayıtlı başlık, #teknoloji olarak yeniden gelince gündemden çıkıp teknolojiye geçmeli!
+    // 6) Backend ingest + AI otomatik 27 kanal etiketleme (0 ekstra istek!)
     const fakeKey = 'AIzaSyRealChannelFixTestKey123';
     const firstGundem = await fetch(`${prodApiUrl}/api/ingest`, {
       method: 'POST',
@@ -480,13 +478,11 @@ describe('FAZ 6 — Mert Sözlük Üretim Güvenliği, Supabase (PG) Adaptörü,
       body: JSON.stringify({ ...extractedSidebar, channel: 'gundem', channels: ['gundem'] })
     });
     assert.equal(firstGundem.status, 200);
-
-    const fixedTech = await fetch(`${prodApiUrl}/api/ingest`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-User-Gemini-Key': fakeKey },
-      body: JSON.stringify(extractedSidebar)
-    });
-    assert.equal(fixedTech.status, 200);
+    const firstGundemJson = await firstGundem.json();
+    assert.ok(
+      Array.isArray(firstGundemJson.aiChannels) && firstGundemJson.aiChannels.includes('teknoloji'),
+      'Gündemden gelen Samsung başlığı 0 ekstra istekle AI tarafından #teknoloji etiketlenmeli'
+    );
 
     const autoIngest = await fetch(`${prodApiUrl}/api/ingest`, {
       method: 'POST',
@@ -496,14 +492,164 @@ describe('FAZ 6 — Mert Sözlük Üretim Güvenliği, Supabase (PG) Adaptörü,
     assert.equal(autoIngest.status, 200);
 
     const techFeed = await (await fetch(`${prodApiUrl}/api/topics?channel=teknoloji&minInfoRatio=0.5`)).json();
-    const gundemFeed = await (await fetch(`${prodApiUrl}/api/topics?channel=gundem&minInfoRatio=0.5`)).json();
     const otomotivFeed = await (await fetch(`${prodApiUrl}/api/topics?channel=otomotiv&minInfoRatio=0.5`)).json();
     const yogunFeed = await (await fetch(`${prodApiUrl}/api/topics?channel=yogun&minInfoRatio=0.5`)).json();
 
     assert.ok(techFeed.topics.some((t) => t.eksiTopicId === 6871263), 'samsung galaxy s23 ultra #teknoloji kanalında görünmeli');
-    assert.equal(gundemFeed.topics.some((t) => t.eksiTopicId === 6871263), false, 'samsung galaxy s23 ultra artık #gündem kanalında görünmemeli');
     assert.ok(otomotivFeed.topics.some((t) => t.eksiTopicId === 778899), 'Yeni #otomotiv kanalı başlığı kendi kanalında görünmeli');
     assert.ok(yogunFeed.topics.some((t) => t.eksiTopicId === 6871263), '#yoğun sayfası tüm kanalları göstermeli');
     assert.ok(yogunFeed.topics.some((t) => t.eksiTopicId === 778899), '#yoğun sayfası #otomotiv başlığını da göstermeli');
+  });
+
+  it('Hibrit Mimari: Canlı Gündem snapshot düşme, Sayfa-2 koruma, kanal snapshot birikimi ve DEBE entry akışı (/api/debe) eksiksiz çalışmalı', async () => {
+    // 1) A kişisi Ekşi Gündem (sayfa 1) açar: 6871263 (#1) ve 778899 (#2) gündemdedir
+    const gundemDom1Html = `
+      <!doctype html><html><body>
+        <nav id="partial-index">
+          <h2>gündem</h2>
+          <ul class="topic-list">
+            <li><a href="/samsung-galaxy-s23-ultra--6871263">samsung galaxy s23 ultra <small>120</small></a></li>
+            <li><a href="/elektrikli-arac-batarya-omru--778899">elektrikli araç batarya ömrü <small>85</small></a></li>
+          </ul>
+        </nav>
+      </body></html>
+    `;
+    const gundemUrl = `${mockEksiUrl}/basliklar/gundem`;
+    const domG1 = new JSDOM(gundemDom1Html, { url: gundemUrl });
+    domG1.window.SuzgecSelectors = extSelectors;
+    const snapG1 = extContent.extractFeedSnapshotFromDom(domG1.window.document, gundemUrl);
+    domG1.window.close();
+
+    assert.ok(snapG1);
+    assert.equal(snapG1.feed, 'gundem');
+    assert.equal(snapG1.page, 1);
+    assert.equal(snapG1.items.length, 2);
+    assert.equal(snapG1.items[0].title, 'samsung galaxy s23 ultra');
+
+    const resSnap1 = await fetch(`${prodApiUrl}/api/feed-snapshot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(snapG1)
+    });
+    assert.equal(resSnap1.status, 200);
+
+    const gundem1 = await (await fetch(`${prodApiUrl}/api/topics?channel=gundem&minInfoRatio=0.5`)).json();
+    assert.equal(gundem1.snapshot.hasSnapshot, true);
+    assert.equal(gundem1.snapshot.totalInFeed, 2);
+    assert.deepEqual(
+      gundem1.topics.map((t) => t.eksiTopicId),
+      [6871263, 778899],
+      'Canlı gündem Ekşi sırasıyla gelmeli'
+    );
+
+    // 2) Sayfa 2 (?p=2) snapshot'ı 1. sayfadaki canlı gündemi EZMEMELİ!
+    const resPage2 = await fetch(`${prodApiUrl}/api/feed-snapshot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url: `${gundemUrl}?p=2`,
+        feed: 'gundem',
+        page: 2,
+        items: [{ rank: 1, itemType: 'topic', eksiTopicId: 991234, title: 'spor fizyolojisi', href: '/spor-fizyolojisi--991234' }]
+      })
+    });
+    assert.equal(resPage2.status, 200);
+    const page2Json = await resPage2.json();
+    assert.equal(page2Json.replaced, false, 'Sayfa 2 ana gündem snapshotını ezmemeli');
+
+    // 3) 5 dk sonra B kişisi Ekşi Gündem'e girer: 6871263 gündemden DÜŞMÜŞ, yerine 991234 gelmiştir!
+    const resSnap2 = await fetch(`${prodApiUrl}/api/feed-snapshot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url: gundemUrl,
+        feed: 'gundem',
+        page: 1,
+        items: [
+          { rank: 1, itemType: 'topic', eksiTopicId: 991234, title: 'spor fizyolojisi', href: '/spor-fizyolojisi--991234' },
+          { rank: 2, itemType: 'topic', eksiTopicId: 778899, title: 'elektrikli araç batarya ömrü', href: '/elektrikli-arac-batarya-omru--778899' }
+        ]
+      })
+    });
+    assert.equal(resSnap2.status, 200);
+
+    const gundem2 = await (await fetch(`${prodApiUrl}/api/topics?channel=gundem&minInfoRatio=0.5`)).json();
+    assert.deepEqual(
+      gundem2.topics.map((t) => t.eksiTopicId),
+      [991234, 778899],
+      'Gündemden düşen 6871263 anında #gündem sekmesinden kalkmalı'
+    );
+
+    // Düşen 6871263 hâlâ #yoğun ve #teknoloji kanallarında durmaya devam etmeli!
+    const yogunAfter = await (await fetch(`${prodApiUrl}/api/topics?channel=yogun&minInfoRatio=0.5`)).json();
+    const techAfter = await (await fetch(`${prodApiUrl}/api/topics?channel=teknoloji&minInfoRatio=0.5`)).json();
+    assert.ok(yogunAfter.topics.some((t) => t.eksiTopicId === 6871263), 'Düşen başlık #yoğun arşivinde kalmalı');
+    assert.ok(techAfter.topics.some((t) => t.eksiTopicId === 6871263), 'Düşen başlık #teknoloji kanalında kalmalı');
+
+    // 4) Bir kullanıcı #ekonomi sol sütununu açınca 778899 otomatik #ekonomi kanalına da eklenmeli (eski #otomotiv silinmeden!)
+    const resEkonSnap = await fetch(`${prodApiUrl}/api/feed-snapshot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url: `${mockEksiUrl}/basliklar/kanal/ekonomi`,
+        feed: 'ekonomi',
+        page: 1,
+        items: [
+          { rank: 1, itemType: 'topic', eksiTopicId: 778899, title: 'elektrikli araç batarya ömrü', href: '/elektrikli-arac-batarya-omru--778899' }
+        ]
+      })
+    });
+    assert.equal(resEkonSnap.status, 200);
+    const ekonFeed = await (await fetch(`${prodApiUrl}/api/topics?channel=ekonomi&minInfoRatio=0.5`)).json();
+    const autoFeedStill = await (await fetch(`${prodApiUrl}/api/topics?channel=otomotiv&minInfoRatio=0.5`)).json();
+    assert.ok(ekonFeed.topics.some((t) => t.eksiTopicId === 778899), 'Kanal snapshotı 778899 başlığını #ekonomi kanalına da bağlamalı');
+    assert.ok(autoFeedStill.topics.some((t) => t.eksiTopicId === 778899), 'Eski #otomotiv kanalı silinmeden korunmalı');
+
+    // 5) DEBE sol sütun snapshot'ı -> /api/debe doğrudan entry'leri (yüksek bilgi + bekleyen DEBE öğeleri) Ekşi sırasıyla dönmeli!
+    const debeHtml = `
+      <!doctype html><html><body>
+        <nav id="partial-index">
+          <h2>dünün en beğenilen entry'leri</h2>
+          <ul class="topic-list">
+            <li><a href="/entry/687126301">samsung galaxy s23 ultra</a></li>
+            <li><a href="/entry/77889901">elektrikli araç batarya ömrü</a></li>
+            <li><a href="/entry/999000111">henuz incelenmemis debe basligi</a></li>
+          </ul>
+        </nav>
+      </body></html>
+    `;
+    const debeUrl = `${mockEksiUrl}/debe`;
+    const domDebeSnap = new JSDOM(debeHtml, { url: debeUrl });
+    domDebeSnap.window.SuzgecSelectors = extSelectors;
+    const debeSnap = extContent.extractFeedSnapshotFromDom(domDebeSnap.window.document, debeUrl);
+    domDebeSnap.window.close();
+
+    assert.ok(debeSnap);
+    assert.equal(debeSnap.feed, 'debe');
+    assert.equal(debeSnap.items.length, 3);
+    assert.equal(debeSnap.items[0].itemType, 'entry');
+    assert.equal(debeSnap.items[0].entryId, 687126301);
+
+    const resDebeSnap = await fetch(`${prodApiUrl}/api/feed-snapshot`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(debeSnap)
+    });
+    assert.equal(resDebeSnap.status, 200);
+
+    const debeRes = await (await fetch(`${prodApiUrl}/api/debe`)).json();
+    assert.equal(debeRes.ok, true);
+    assert.equal(debeRes.snapshot.hasSnapshot, true);
+    assert.equal(debeRes.snapshot.totalInFeed, 3);
+    assert.equal(debeRes.snapshot.analyzedInFeed, 2);
+    assert.deepEqual(
+      debeRes.entries.map((e) => e.entryId),
+      [687126301, 77889901],
+      'DEBE başlık yerine doğrudan yüksek bilgi puanlı entryleri Ekşi DEBE sırasıyla dönmeli'
+    );
+    assert.equal(debeRes.entries[0].rank, 1);
+    assert.equal(debeRes.entries[1].rank, 2);
+    assert.equal(debeRes.pendingItems.length, 1);
+    assert.equal(debeRes.pendingItems[0].entryId, 999000111);
   });
 });
