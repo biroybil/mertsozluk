@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const DEFAULT_API_BASE = 'http://localhost:3000';
+const DEFAULT_API_BASE = 'https://mert-sozluk.onrender.com';
 
 function isSafeLocalApiBase(baseUrl) {
   try {

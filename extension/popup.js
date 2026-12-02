@@ -19,7 +19,7 @@
   const modeHint = document.getElementById('mode-hint');
   const openReaderBtn = document.getElementById('open-reader-btn');
 
-  let currentApiBaseUrl = 'http://localhost:3000';
+  let currentApiBaseUrl = 'https://mert-sozluk.onrender.com';
 
   function refreshPopupState() {
     if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return;
@@ -32,7 +32,7 @@
       }
 
       toggleEl.checked = Boolean(res.enabled);
-      currentApiBaseUrl = res.apiBaseUrl || 'http://localhost:3000';
+      currentApiBaseUrl = res.apiBaseUrl || 'https://mert-sozluk.onrender.com';
       if (document.activeElement !== apiUrlInput) {
         apiUrlInput.value = currentApiBaseUrl;
       }

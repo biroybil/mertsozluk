@@ -2,10 +2,10 @@
 
 **Mert Sözlük**, Ekşi Sözlük'e yeni entry eklenmeden; mevcut Ekşi Sözlük başlık ve entry'lerini **serbest metin üretmeyen, sabit 4 adaylı bir System-1 karar katmanından** geçirerek yalnızca bilgi ve geliştirici yoğunluğu yüksek içerikleri sunan niyet odaklı bir kürasyon web uygulaması ve pasif Chrome/Edge eklentisidir.
 
-- **Canlı Ürün (Render.com):** `<Render URL'nizi buraya ekleyin — ör. https://mert-sozluk.onrender.com>`
+- **Canlı Ürün (Render.com):** https://mert-sozluk.onrender.com
 - **GitHub Deposu:** https://github.com/biroybil/mertsozluk
+- **Chrome/Edge Eklentisi (Tek Tık İndirme — Sadece Eklenti Paketi):** [mert-sozluk-eklenti.zip (GitHub Release)](https://github.com/biroybil/mertsozluk/releases/latest/download/mert-sozluk-eklenti.zip)
 - **Demo Videosu (30–60 sn):** `<Demo video linkini buraya ekleyin>`
-- **Chrome/Edge Eklentisi:** Bu repodaki [`extension/`](./extension) klasörü veya GitHub Releases altındaki `mert-sozluk-eklenti.zip`
 
 ---
 
@@ -75,17 +75,12 @@ Mert Sözlük, klasik üretken yapay zekâ gibi serbest metin veya özet üretme
 
 ---
 
-## Chrome / Edge Eklentisini Tek Adımda Kurma
+## Chrome / Edge Eklentisini Tek Adımda Kurma (Web Kodlarını İndirmeden)
 
-1. Bu repoyu indirin veya GitHub Releases'tan `mert-sozluk-eklenti.zip` dosyasını çıkarın.
-   - *(Canlı Render URL'nizi varsayılan olarak gömmek için:)*
-     ```bash
-     node scripts/pack-extension.js --api-url=https://mert-sozluk.onrender.com
-     ```
+1. Doğrudan [GitHub Releases'tan `mert-sozluk-eklenti.zip`](https://github.com/biroybil/mertsozluk/releases/latest/download/mert-sozluk-eklenti.zip) dosyasını indirin ve bir klasöre çıkarın *(yalnızca ~13 KB'lık eklenti dosyalarını içerir; canlı `https://mert-sozluk.onrender.com` adresine önceden ayarlıdır)*.
 2. Chrome/Edge adres çubuğuna `chrome://extensions` yazın ve sağ üstten **Geliştirici Modu (Developer Mode)** anahtarını açın.
-3. **"Paketlenmemiş öğe yükle" (Load unpacked)** düğmesine tıklayıp `extension/` klasörünü (veya çıkardığınız ZIP klasörünü) seçin.
-4. Eklenti simgesine tıklayın → **Mert Sözlük Sunucu Adresi** kutusuna canlı Render URL'nizi yapıştırıp **Kaydet**'e basın (isteğe bağlı olarak kendi Gemini API anahtarınızı da ekleyebilirsiniz).
-5. `eksisozluk.com` üzerinde gezinirken pasif besleme ve sol sütun `%XX Bilgi` rozetleri otomatik çalışır.
+3. **"Paketlenmemiş öğe yükle" (Load unpacked)** düğmesine tıklayıp çıkardığınız klasörü seçin.
+4. Kurulum bitti! Hiçbir ayar yapmadan `eksisozluk.com` üzerinde gezinirken pasif besleme ve sol sütun `%XX Bilgi` rozetleri anında çalışır *(isteğe bağlı olarak eklenti simgesinden kendi Gemini API anahtarınızı ekleyebilirsiniz)*.
 
 ---
 
