@@ -1,5 +1,5 @@
 /**
- * Mert Sözlük (Süzgeç AI) — Manifest V3 Service Worker Köprüsü (#9)
+ * Mert Sözlük — Manifest V3 Service Worker Köprüsü (#9)
  * YALNIZCA Mert Sözlük Backend API'sine (yerel localhost:3000 veya canlı Render HTTPS sunucusu) istek iletir.
  * Hedef kaynaklara (eksisozluk.com / localhost:4000) ASLA arka plan isteği göndermez.
  */

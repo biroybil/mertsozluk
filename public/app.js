@@ -498,7 +498,7 @@
     if (!hasAny) {
       const empty = document.createElement('div');
       empty.className = 'dropdown-notice';
-      empty.textContent = `"${q}" yerel Süzgeç havuzunda henüz bulunmuyor.`;
+      empty.textContent = `"${q}" Mert Sözlük havuzunda henüz bulunmuyor.`;
       el.searchDropdown.appendChild(empty);
       el.searchDropdown.appendChild(createDropdownExternalSearchBtn(q));
       el.searchDropdown.classList.remove('hidden');
@@ -541,7 +541,7 @@
     btn.className = 'dropdown-eksi-search-btn';
     btn.dataset.externalQuery = queryText;
     btn.innerHTML = `
-      <span>Ekşi Sözlük'te <strong>"${escapeHtml(queryText)}"</strong> Ara &amp; Süzgeç'e Besle</span>
+      <span>Ekşi Sözlük'te <strong>"${escapeHtml(queryText)}"</strong> Ara &amp; Mert Sözlük'e Besle</span>
       <span>↗</span>
     `;
     btn.addEventListener('click', (ev) => {
@@ -584,8 +584,8 @@
         const totalLocal = data.highDensity.length + data.lowDensity.length;
         const helperCopy =
           totalLocal === 0
-            ? `"${escapeHtml(data.query)}" henüz yerel Süzgeç havuzuna girmemiş (daha önce ziyaret edilmemiş). Aşağıdaki düğmeyle başlığı Ekşi Sözlük'te açtığınız anda eklenti yorumları okuyup Süzgeç'e besler.`
-            : `Aradığınız başlık henüz ziyaret edilmediyse doğrudan Ekşi Sözlük'te açıp Süzgeç'e otomatik besleyebilirsiniz.`;
+            ? `"${escapeHtml(data.query)}" henüz Mert Sözlük havuzuna girmemiş (daha önce ziyaret edilmemiş). Aşağıdaki düğmeyle başlığı Ekşi Sözlük'te açtığınız anda eklenti yorumları okuyup Mert Sözlük'e besler.`
+            : `Aradığınız başlık henüz ziyaret edilmediyse doğrudan Ekşi Sözlük'te açıp Mert Sözlük'e otomatik besleyebilirsiniz.`;
 
         el.searchExternalFallback.innerHTML = `
           <div class="external-search-copy">${helperCopy}</div>
@@ -769,7 +769,7 @@
                Düzenlenmiş (${revCount} eski sürüm) ⌄
              </button>`
           : entry.isEdited
-            ? '<span class="rev-static-pill" title="Süzgeç yakalamadan önce Ekşi Sözlük üzerinde düzeltilmiş">Düzeltilmiş (~)</span>'
+            ? '<span class="rev-static-pill" title="Mert Sözlük yakalamadan önce Ekşi Sözlük üzerinde düzeltilmiş">Düzeltilmiş (~)</span>'
             : '';
 
       article.innerHTML = `

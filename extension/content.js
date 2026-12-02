@@ -1,5 +1,5 @@
 /**
- * Süzgeç AI — Pasif İçerik Betiği (SponsorBlock Modeli)
+ * Mert Sözlük — Pasif İçerik Betiği (SponsorBlock Modeli)
  * SIFIR ARKA PLAN İSTEĞİ & SONSUZ DÖNGÜ KORUMA KURALI:
  * 1) Hedef siteye (eksisozluk.com / localhost:4000) ASLA ağ isteği göndermez.
  * 2) Açık sayfadaki maksimum 25 entry'yi tek seferde (parmak izi kontrollü) besler.
@@ -288,7 +288,7 @@
       const isHigh = Number(info.infoRatio || 0) >= 0.5;
       const nextClass = `suzgec-ratio-badge ${isHigh ? 'suzgec-ratio-badge--high' : 'suzgec-ratio-badge--low'}`;
       const nextText = `%${infoPct} Bilgi`;
-      const nextTitle = `Süzgeç AI — Bilgi: %${infoPct} (${info.entryCount} analiz edilmiş entry)`;
+      const nextTitle = `Mert Sözlük — Bilgi: %${infoPct} (${info.entryCount} analiz edilmiş entry)`;
 
       if (existing) {
         if (existing.className !== nextClass) existing.className = nextClass;

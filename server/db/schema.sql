@@ -1,4 +1,4 @@
--- Süzgeç AI — MySQL 8+ Veritabanı Şeması (utf8mb4 / utf8mb4_turkish_ci)
+-- Mert Sözlük — Yerel Test MySQL 8+ Veritabanı Şeması (utf8mb4 / utf8mb4_turkish_ci)
 
 CREATE TABLE IF NOT EXISTS topics (
   id INT UNSIGNED NOT NULL AUTO_INCREMENT,

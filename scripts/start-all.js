@@ -12,13 +12,13 @@ async function main() {
   });
 
   console.log('------------------------------------------------------------');
-  console.log(`Süzgeç AI Web & API  : http://localhost:${apiInstance.port}`);
-  console.log(`Sahte Ekşi Sözlük    : http://localhost:${mockInstance.port}`);
+  console.log(`Mert Sözlük Web & API : http://localhost:${apiInstance.port}`);
+  console.log(`Sahte Ekşi Sözlük     : http://localhost:${mockInstance.port}`);
   console.log('Durdurmak için Ctrl+C tuşlarına basın.');
   console.log('------------------------------------------------------------');
 
   const shutdown = async () => {
-    console.log('\n[suzgec] Sunucular kapatılıyor...');
+    console.log('\n[mert-sozluk] Sunucular kapatılıyor...');
     await new Promise((r) => apiInstance.server.close(r));
     await new Promise((r) => mockInstance.server.close(r));
     await closePool();

@@ -1,5 +1,5 @@
 /**
- * Süzgeç AI Chrome Eklentisi — Merkezi DOM Seçicileri ve Gizlilik Allowlist Filtresi (#6, #11)
+ * Mert Sözlük Chrome Eklentisi — Merkezi DOM Seçicileri ve Gizlilik Allowlist Filtresi (#6, #11)
  * Hem gerçek eksisozluk.com DOM yapısında, hem mock-eksi sunucusunda hem de Node.js testlerinde çalışır.
  */
 (function (root) {

@@ -1,4 +1,4 @@
--- Mert Sözlük (Süzgeç AI) — Supabase / PostgreSQL 15+ Veritabanı Şeması
+-- Mert Sözlük — Supabase / PostgreSQL 15+ Veritabanı Şeması
 
 CREATE TABLE IF NOT EXISTS topics (
   id SERIAL PRIMARY KEY,
