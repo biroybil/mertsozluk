@@ -153,6 +153,9 @@ function createApp({
       eksiBaseUrl: resolveEksiBaseUrl(),
       highDensityThreshold: config.highDensityThreshold,
       channels: config.channels,
+      specialFeeds: config.specialFeeds,
+      extraChannels: config.extraChannels,
+      allChannels: config.allChannels,
       classifier: runtime.classifier
     });
   });
@@ -215,7 +218,12 @@ function createApp({
   });
 
   app.get('/api/channels', (_req, res) => {
-    res.json({ channels: config.channels });
+    res.json({
+      channels: config.channels,
+      specialFeeds: config.specialFeeds,
+      extraChannels: config.extraChannels,
+      allChannels: config.allChannels
+    });
   });
 
   // Kanal Senkronizasyonu (Sadece yerel test/mock modunda veya admin izniyle)

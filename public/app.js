@@ -19,6 +19,9 @@
     previousListView: 'feed',
     activeChannel: 'gundem',
     channels: [],
+    specialFeeds: [],
+    extraChannels: [],
+    allChannels: [],
     eksiBaseUrl: 'http://localhost:4000',
     currentTopic: null,
     readerFilters: {
@@ -69,6 +72,11 @@
     syncChannelBtn: document.getElementById('sync-channel-btn'),
     yogunChannelBtn: document.getElementById('yogun-channel-btn'),
     channelList: document.getElementById('channel-list'),
+    specialFeedsList: document.getElementById('special-feeds-list'),
+    allChannelsToggleBtn: document.getElementById('all-channels-toggle-btn'),
+    allChannelsPopover: document.getElementById('all-channels-popover'),
+    closeAllChannelsBtn: document.getElementById('close-all-channels-btn'),
+    allChannelsGrid: document.getElementById('all-channels-grid'),
     popupBanner: document.getElementById('popup-status-banner'),
     closePopupNowBtn: document.getElementById('close-popup-now-btn'),
 
@@ -209,7 +217,29 @@
     if (!channelSlug || channelSlug === 'gundem' || channelSlug === 'yogun') {
       return `${base}/basliklar/gundem`;
     }
+    const found = (state.allChannels || []).find((c) => c.slug === channelSlug);
+    if (found && found.eksiPath) {
+      return `${base}${encodeURI(found.eksiPath)}`;
+    }
+    if (channelSlug === 'debe') return `${base}/debe`;
+    if (channelSlug === 'basiboslar') return `${base}/basliklar/basiboslar`;
     return `${base}/basliklar/kanal/${encodeURIComponent(channelSlug)}`;
+  }
+
+  function closeAllChannelsPopover() {
+    if (el.allChannelsPopover) {
+      el.allChannelsPopover.classList.add('hidden');
+    }
+    if (el.allChannelsToggleBtn) {
+      el.allChannelsToggleBtn.setAttribute('aria-expanded', 'false');
+    }
+  }
+
+  function toggleAllChannelsPopover() {
+    if (!el.allChannelsPopover || !el.allChannelsToggleBtn) return;
+    const isHidden = el.allChannelsPopover.classList.contains('hidden');
+    el.allChannelsPopover.classList.toggle('hidden', !isHidden);
+    el.allChannelsToggleBtn.setAttribute('aria-expanded', isHidden ? 'true' : 'false');
   }
 
   function buildEksiSearchUrl(rawQuery) {
@@ -295,6 +325,9 @@
     const data = await res.json();
 
     state.channels = data.channels || [];
+    state.specialFeeds = data.specialFeeds || [];
+    state.extraChannels = data.extraChannels || [];
+    state.allChannels = data.allChannels || state.channels;
     state.runtime = data;
     applyStatusToHeader(data);
 
@@ -320,11 +353,47 @@
       });
       el.channelList.appendChild(btn);
     });
+
+    if (el.specialFeedsList) {
+      el.specialFeedsList.querySelectorAll('.special-feed-btn').forEach((btn) => {
+        btn.classList.toggle('active', btn.dataset.channel === state.activeChannel);
+      });
+    }
+
+    const allTopicChannels = (state.allChannels || []).filter((c) => c.group === 'channel');
+    if (el.allChannelsGrid) {
+      el.allChannelsGrid.innerHTML = '';
+      allTopicChannels.forEach((ch) => {
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = `extra-channel-chip${ch.slug === state.activeChannel ? ' active' : ''}`;
+        chip.dataset.channel = ch.slug;
+        chip.textContent = `#${ch.name}`;
+        chip.addEventListener('click', () => {
+          closeAllChannelsPopover();
+          selectChannel(ch.slug);
+        });
+        el.allChannelsGrid.appendChild(chip);
+      });
+    }
+
+    if (el.allChannelsToggleBtn) {
+      const activeExtra = (state.extraChannels || []).find((c) => c.slug === state.activeChannel);
+      el.allChannelsToggleBtn.classList.toggle('active', Boolean(activeExtra));
+      if (activeExtra) {
+        el.allChannelsToggleBtn.textContent = `#${activeExtra.name} ▾`;
+      } else {
+        const totalCount = allTopicChannels.length;
+        el.allChannelsToggleBtn.textContent =
+          totalCount > 0 ? `Tüm Kanallar (${totalCount}) ▾` : 'Tüm Kanallar ▾';
+      }
+    }
   }
 
   async function selectChannel(channelSlug) {
     state.activeChannel = channelSlug;
     state.previousListView = 'feed';
+    closeAllChannelsPopover();
     renderChannels();
     hideDropdown();
     setView('feed');
@@ -364,13 +433,25 @@
     const isYogun = channelSlug === 'yogun' || channelSlug === 'all';
     const chObj = isYogun
       ? { slug: 'yogun', name: 'yoğun' }
-      : state.channels.find((c) => c.slug === channelSlug) || { name: channelSlug };
+      : (state.allChannels || state.channels).find((c) => c.slug === channelSlug) || {
+          name: channelSlug
+        };
     el.feedTitle.textContent = `#${chObj.name.toLowerCase()}`;
 
     if (el.feedSubtitle) {
-      el.feedSubtitle.innerHTML = isYogun
-        ? "Tüm kanallardaki geliştirici / bilgilendirici yoğunluğu <strong>%50 ve üzeri</strong> olan başlıklar bir arada listelenir. Yeni entry eklenmez; yalnızca Ekşi Sözlük entry'leri süzülür."
-        : "Bu kanalda geliştirici / bilgilendirici yoğunluğu <strong>%50 ve üzeri</strong> olan başlıklar listelenir. Yeni entry eklenmez; yalnızca Ekşi Sözlük entry'leri süzülür.";
+      if (isYogun) {
+        el.feedSubtitle.innerHTML =
+          "Tüm kanallardaki geliştirici / bilgilendirici yoğunluğu <strong>%50 ve üzeri</strong> olan başlıklar bir arada listelenir. Yeni entry eklenmez; yalnızca Ekşi Sözlük entry'leri süzülür.";
+      } else if (channelSlug === 'debe') {
+        el.feedSubtitle.innerHTML =
+          "Dünün en beğenilen entry'leri (debe) içindeki bilgi yoğunluğu <strong>%50 ve üzeri</strong> başlıklar listelenir. Yeni entry eklenmez; yalnızca Ekşi Sözlük entry'leri süzülür.";
+      } else if (channelSlug === 'basiboslar') {
+        el.feedSubtitle.innerHTML =
+          "Başıboşlar akışındaki geliştirici / bilgilendirici yoğunluğu <strong>%50 ve üzeri</strong> olan başlıklar listelenir. Yeni entry eklenmez; yalnızca Ekşi Sözlük entry'leri süzülür.";
+      } else {
+        el.feedSubtitle.innerHTML =
+          "Bu kanalda geliştirici / bilgilendirici yoğunluğu <strong>%50 ve üzeri</strong> olan başlıklar listelenir. Yeni entry eklenmez; yalnızca Ekşi Sözlük entry'leri süzülür.";
+      }
     }
 
     const res = await fetch(`/api/topics?channel=${encodeURIComponent(channelSlug)}&minInfoRatio=0.5`);
@@ -390,7 +471,13 @@
           </div>
         `;
       } else {
-        const emptyLabel = isYogun ? 'Ekşi Gündemi' : `#${escapeHtml(chObj.name.toLowerCase())} Kanalını`;
+        const emptyLabel = isYogun
+          ? 'Ekşi Gündemi'
+          : channelSlug === 'debe'
+            ? 'DEBE Sayfasını'
+            : channelSlug === 'basiboslar'
+              ? 'Başıboşlar Sayfasını'
+              : `#${escapeHtml(chObj.name.toLowerCase())} Kanalını`;
         el.feedList.innerHTML = `
           <div class="empty-state">
             <p style="margin-top:0;margin-bottom:10px;">
@@ -668,6 +755,14 @@
     if (!el.searchWrapper.contains(ev.target)) {
       hideDropdown();
     }
+    if (
+      el.allChannelsPopover &&
+      !el.allChannelsPopover.classList.contains('hidden') &&
+      !el.allChannelsPopover.contains(ev.target) &&
+      !(el.allChannelsToggleBtn && el.allChannelsToggleBtn.contains(ev.target))
+    ) {
+      closeAllChannelsPopover();
+    }
   });
 
   // ==================== SİTE İÇİ TEMİZ OKUYUCU & ÇOKLU FİLTRELER ====================
@@ -884,6 +979,25 @@
     });
   }
 
+  if (el.specialFeedsList) {
+    el.specialFeedsList.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('.special-feed-btn');
+      if (!btn || !btn.dataset.channel) return;
+      selectChannel(btn.dataset.channel);
+    });
+  }
+
+  if (el.allChannelsToggleBtn) {
+    el.allChannelsToggleBtn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      toggleAllChannelsPopover();
+    });
+  }
+
+  if (el.closeAllChannelsBtn) {
+    el.closeAllChannelsBtn.addEventListener('click', closeAllChannelsPopover);
+  }
+
   el.brandHome.addEventListener('click', () => {
     el.searchInput.value = '';
     hideDropdown();
@@ -891,7 +1005,8 @@
   });
 
   el.syncChannelBtn.addEventListener('click', async () => {
-    const targetSyncChannel = state.activeChannel === 'yogun' ? 'gundem' : state.activeChannel;
+    const isCoreMockChannel = state.channels.some((c) => c.slug === state.activeChannel);
+    const targetSyncChannel = isCoreMockChannel ? state.activeChannel : 'gundem';
     if (!isMockSourceActive()) {
       // Gerçek Ekşi modunda senkron window.open ("eksiPencere") ile gerçek kanalı açar;
       // eklenti sayfadaki başlıkları pasif olarak Mert Sözlük'e besler ve sekme dönüşünde liste tazelenir.

@@ -24,19 +24,13 @@ function isLocalLoopbackUrl(urlStr) {
 
 const CHANNEL_ALIASES = {
   gundem: 'gundem',
-  haber: 'gundem',
-  siyaset: 'gundem',
-  teknoloji: 'teknoloji',
+  debe: 'debe',
+  'dunun-en-begenilen-entryleri': 'debe',
+  basiboslar: 'basiboslar',
+  basibos: 'basiboslar',
   programlama: 'teknoloji',
-  bilim: 'bilim',
-  tarih: 'tarih',
-  ekonomi: 'ekonomi',
-  sinema: 'sinema',
-  tv: 'sinema',
-  edebiyat: 'edebiyat',
-  sanat: 'edebiyat',
-  spor: 'spor',
-  saglik: 'saglik'
+  eksisozluk: 'eksi-sozluk',
+  'eksi-sozluk': 'eksi-sozluk'
 };
 
 function matchKnownChannelSlug(rawSlug) {
@@ -55,12 +49,16 @@ function matchKnownChannelSlug(rawSlug) {
     .replace(/ö/g, 'o')
     .replace(/ç/g, 'c')
     .replace(/^#+/, '')
+    .replace(/\s+/g, '-')
     .replace(/[^a-z0-9-]/g, '')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
     .trim();
 
   if (!s) return null;
   if (CHANNEL_ALIASES[s]) return CHANNEL_ALIASES[s];
-  const valid = config.channels.find((c) => c.slug === s);
+  const pool = config.allChannels || config.channels || [];
+  const valid = pool.find((c) => c.slug === s);
   return valid ? valid.slug : null;
 }
 

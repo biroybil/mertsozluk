@@ -60,6 +60,48 @@
     return (h >>> 0).toString(36);
   }
 
+  const SESSION_CHANNEL_KEY = 'mert_sozluk_active_channel';
+
+  const KNOWN_CHANNELS = Object.freeze([
+    'gundem',
+    'debe',
+    'basiboslar',
+    'teknoloji',
+    'bilim',
+    'tarih',
+    'ekonomi',
+    'sinema',
+    'edebiyat',
+    'spor',
+    'saglik',
+    'haber',
+    'egitim',
+    'muzik',
+    'spoiler',
+    'yasam',
+    'iliskiler',
+    'siyaset',
+    'sanat',
+    'moda',
+    'otomotiv',
+    'magazin',
+    'eksi-sozluk',
+    'motosiklet',
+    'oyun',
+    'anket',
+    'tv',
+    'seyahat',
+    'havacilik',
+    'kripto'
+  ]);
+
+  const CHANNEL_SLUG_ALIASES = Object.freeze({
+    'dunun-en-begenilen-entryleri': 'debe',
+    basibos: 'basiboslar',
+    eksisozluk: 'eksi-sozluk',
+    programlama: 'teknoloji'
+  });
+
   function normalizeChannelSlug(raw) {
     let text = String(raw || '').trim();
     try {
@@ -67,7 +109,7 @@
     } catch {
       // ignore malformed URI sequence
     }
-    return text
+    const clean = text
       .toLocaleLowerCase('tr-TR')
       .replace(/ğ/g, 'g')
       .replace(/ü/g, 'u')
@@ -76,8 +118,53 @@
       .replace(/ö/g, 'o')
       .replace(/ç/g, 'c')
       .replace(/^#+/, '')
+      .replace(/\s+/g, '-')
       .replace(/[^a-z0-9-]/g, '')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '')
       .trim();
+
+    if (!clean) return '';
+    return CHANNEL_SLUG_ALIASES[clean] || clean;
+  }
+
+  function matchKnownChannel(raw) {
+    const slug = normalizeChannelSlug(raw);
+    if (!slug) return '';
+    if (KNOWN_CHANNELS.includes(slug)) return slug;
+    return '';
+  }
+
+  function extractChannelFromUrl(urlStr) {
+    if (!urlStr || typeof urlStr !== 'string') return '';
+    let pathname = urlStr;
+    try {
+      if (urlStr.startsWith('http://') || urlStr.startsWith('https://')) {
+        pathname = new URL(urlStr).pathname;
+      } else {
+        pathname = urlStr.split('?')[0].split('#')[0];
+      }
+    } catch {
+      return '';
+    }
+
+    const kanalMatch = pathname.match(/^\/basliklar\/kanal\/([^/?#]+)/i);
+    if (kanalMatch) {
+      return normalizeChannelSlug(kanalMatch[1]);
+    }
+    if (/^\/debe(?:\/|$)/i.test(pathname) || /^\/basliklar\/debe(?:\/|$)/i.test(pathname)) {
+      return 'debe';
+    }
+    if (
+      /^\/basiboslar(?:\/|$)/i.test(pathname) ||
+      /^\/basliklar\/basiboslar(?:\/|$)/i.test(pathname)
+    ) {
+      return 'basiboslar';
+    }
+    if (/^\/basliklar\/gundem(?:\/|$)/i.test(pathname)) {
+      return 'gundem';
+    }
+    return '';
   }
 
   function extractChannelFromAnchor(anchorEl) {
@@ -93,18 +180,163 @@
     if (dataCh) return dataCh;
 
     const href = anchorEl.getAttribute('href') || '';
-    const kanalMatch = href.match(/\/basliklar\/kanal\/([^/?#]+)/i);
-    if (kanalMatch) {
-      return normalizeChannelSlug(kanalMatch[1]);
+    return extractChannelFromUrl(href);
+  }
+
+  function extractChannelFromSidebarHeading(doc) {
+    if (!doc || typeof doc.querySelector !== 'function') return '';
+    const { SELECTORS } = getSelectorsLib();
+    const sel =
+      SELECTORS.sidebarHeading ||
+      '#partial-index h2, #index-section h2, #partial-index > h2, #index-section > h2';
+    const headingEl = doc.querySelector(sel);
+    if (!headingEl) return '';
+
+    // Yalnızca başlığın kendi metnini al (içindeki yenileme düğmesi, filtre ikonu, sayı vb. hariç)
+    let rawText = '';
+    if (headingEl.childNodes && headingEl.childNodes.length > 0) {
+      const parts = [];
+      for (let i = 0; i < headingEl.childNodes.length; i += 1) {
+        const node = headingEl.childNodes[i];
+        if (node.nodeType === 3) {
+          parts.push(node.textContent || '');
+        } else if (node.nodeType === 1) {
+          const tag = (node.tagName || '').toUpperCase();
+          if (tag === 'SPAN' || tag === 'A') {
+            const cls = String(node.className || '').toLowerCase();
+            if (!cls.includes('refresh') && !cls.includes('filter') && !cls.includes('icon')) {
+              parts.push(node.textContent || '');
+            }
+          }
+        }
+      }
+      rawText = parts.join(' ').trim();
     }
-    if (/\/basliklar\/gundem(?:[/?#]|$)/i.test(href)) {
-      return 'gundem';
+    if (!rawText) {
+      rawText = String(headingEl.textContent || '').trim();
+    }
+
+    // "gündem (50)", "#teknoloji ↻", "dünün en beğenilen entry'leri" gibi metinleri temizle
+    const cleanedLine = rawText
+      .split('\n')[0]
+      .replace(/\(\d+\)/g, '')
+      .replace(/[↻⟳▾▼]/g, '')
+      .trim();
+
+    if (/d[uü]n[uü]n\s+en\s+be[gğ]enilen/i.test(cleanedLine)) {
+      return 'debe';
+    }
+    return matchKnownChannel(cleanedLine);
+  }
+
+  const SESSION_TOPIC_CHANNELS_KEY = 'mert_sozluk_topic_channels';
+  const REMEMBERED_CHANNEL_TTL_MS = 15 * 60 * 1000;
+
+  function readSessionChannel(doc) {
+    try {
+      const win = doc?.defaultView || (typeof window !== 'undefined' ? window : null);
+      if (!win || !win.sessionStorage) return '';
+      return matchKnownChannel(win.sessionStorage.getItem(SESSION_CHANNEL_KEY) || '');
+    } catch {
+      return '';
+    }
+  }
+
+  function writeSessionChannel(doc, slug) {
+    try {
+      const win = doc?.defaultView || (typeof window !== 'undefined' ? window : null);
+      if (!win || !win.sessionStorage || !slug) return;
+      win.sessionStorage.setItem(SESSION_CHANNEL_KEY, slug);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
+  function extractEntryIdFromUrl(urlStr) {
+    if (!urlStr || typeof urlStr !== 'string') return 0;
+    const m = urlStr.match(/\/entry\/(\d+)(?:[/?#]|$)/i);
+    return m ? Number(m[1]) : 0;
+  }
+
+  function getTopicChannelMap(storage) {
+    if (!storage) return {};
+    try {
+      const raw = storage.getItem(SESSION_TOPIC_CHANNELS_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+
+  function rememberTopicChannel(doc, key, slug) {
+    if (!key || !slug) return;
+    const cleanSlug = matchKnownChannel(slug);
+    if (!cleanSlug) return;
+    const win = doc?.defaultView || (typeof window !== 'undefined' ? window : null);
+    if (!win) return;
+    const now = Date.now();
+    const storages = [];
+    try {
+      if (win.sessionStorage) storages.push(win.sessionStorage);
+    } catch {
+      // ignore
+    }
+    try {
+      if (win.localStorage) storages.push(win.localStorage);
+    } catch {
+      // ignore
+    }
+
+    storages.forEach((storage) => {
+      try {
+        const map = getTopicChannelMap(storage);
+        map[String(key)] = { ch: cleanSlug, ts: now };
+        const entries = Object.entries(map)
+          .filter(([, v]) => v && typeof v === 'object' && now - Number(v.ts || 0) <= REMEMBERED_CHANNEL_TTL_MS)
+          .sort((a, b) => Number(b[1].ts || 0) - Number(a[1].ts || 0))
+          .slice(0, 40);
+        storage.setItem(SESSION_TOPIC_CHANNELS_KEY, JSON.stringify(Object.fromEntries(entries)));
+      } catch {
+        // ignore quota/security errors
+      }
+    });
+  }
+
+  function readRememberedTopicChannel(doc, keys) {
+    const win = doc?.defaultView || (typeof window !== 'undefined' ? window : null);
+    if (!win || !Array.isArray(keys) || keys.length === 0) return '';
+    const now = Date.now();
+    const storages = [];
+    try {
+      if (win.sessionStorage) storages.push(win.sessionStorage);
+    } catch {
+      // ignore
+    }
+    try {
+      if (win.localStorage) storages.push(win.localStorage);
+    } catch {
+      // ignore
+    }
+
+    for (let s = 0; s < storages.length; s += 1) {
+      const map = getTopicChannelMap(storages[s]);
+      for (let k = 0; k < keys.length; k += 1) {
+        const key = keys[k];
+        if (!key) continue;
+        const item = map[String(key)];
+        if (item && item.ch && now - Number(item.ts || 0) <= REMEMBERED_CHANNEL_TTL_MS) {
+          const valid = matchKnownChannel(item.ch);
+          if (valid) return valid;
+        }
+      }
     }
     return '';
   }
 
-  function detectChannels(doc, pageUrl, scopeEl = null) {
-    const { SELECTORS } = getSelectorsLib();
+  function detectChannels(doc, pageUrl, scopeEl = null, topicIdHint = 0) {
+    const { SELECTORS, parseTopicHref } = getSelectorsLib();
     const found = [];
     const addSlug = (raw) => {
       const slug = normalizeChannelSlug(raw);
@@ -113,7 +345,14 @@
       }
     };
 
-    // 1) Önce başlığa ait gerçek kanalları (#topic-channels) oku
+    const urlTopicId = parseTopicHref(pageUrl || '')?.eksiTopicId || 0;
+    const effectiveTopicId = Number(topicIdHint || urlTopicId || 0);
+    const urlEntryId = extractEntryIdFromUrl(pageUrl || '');
+    const lookupKeys = [];
+    if (effectiveTopicId > 0) lookupKeys.push(`t:${effectiveTopicId}`);
+    if (urlEntryId > 0) lookupKeys.push(`e:${urlEntryId}`);
+
+    // 1) Başlığın kendi kanal etiketleri (#topic-channels)
     const channelRoot = scopeEl || doc;
     if (channelRoot && typeof channelRoot.querySelectorAll === 'function') {
       const topicChSelector =
@@ -125,24 +364,55 @@
       }
     }
 
-    // 2) Sayfa URL'si doğrudan bir kanal sayfasıysa (/basliklar/kanal/<slug>) ekle
-    try {
-      const pathname = new URL(pageUrl).pathname;
-      const urlChMatch = pathname.match(/^\/basliklar\/kanal\/([^/?#]+)/i);
-      if (urlChMatch) {
-        addSlug(urlChMatch[1]);
-      } else if (/^\/basliklar\/gundem(?:\/|$)/i.test(pathname)) {
-        addSlug('gundem');
-      }
-    } catch {
-      // ignore relative URL parse errors
+    // 2) Sayfa URL'si doğrudan bir kanal / özel akış sayfasıysa (/basliklar/kanal/<slug>, /debe, /basliklar/basiboslar)
+    const urlSlug = extractChannelFromUrl(pageUrl);
+    if (urlSlug) {
+      addSlug(urlSlug);
+      writeSessionChannel(doc, urlSlug);
     }
 
-    // 3) Üst kanal navigasyonundaki aktif sekme (yalnızca #hidden-channels hariç)
+    // 3) Sol sütun başlığı (#partial-index h2 — gerçek eksisozluk.com'da aktif kanal burada yazar: "#teknoloji", "debe", "başıboşlar", "gündem")
+    const sidebarSlug = extractChannelFromSidebarHeading(doc);
+    if (sidebarSlug && sidebarSlug !== 'gundem') {
+      addSlug(sidebarSlug);
+      writeSessionChannel(doc, sidebarSlug);
+    }
+
+    // 4) Üst kanal navigasyonundaki aktif sekme (#hidden-channels kesinlikle hariç)
     if (doc && typeof doc.querySelector === 'function') {
       const activeNav = doc.querySelector(SELECTORS.activeChannelNav);
       const navSlug = extractChannelFromAnchor(activeNav);
-      if (navSlug) addSlug(navSlug);
+      if (navSlug && navSlug !== 'gundem') {
+        addSlug(navSlug);
+        if (!urlSlug && !sidebarSlug) {
+          writeSessionChannel(doc, navSlug);
+        }
+      }
+    }
+
+    // 5) Gerçek Ekşi'de kanal sayfasından başlığa tıklanınca URL başlık slug'ına döner ve
+    //    giriş yapılmamışsa sol sütun varsayılan "gündem"e dönebilir:
+    //    Bu durumda document.referrer ve tıklama hafızası varsayılan "gündem"den önceliklidir!
+    const hasSpecificAlready = found.some((s) => s !== 'gundem');
+    if (!hasSpecificAlready && urlSlug !== 'gundem') {
+      const refSlug = extractChannelFromUrl(doc?.referrer || '');
+      const rememberedSlug = readRememberedTopicChannel(doc, lookupKeys);
+
+      if (refSlug && refSlug !== 'gundem') {
+        addSlug(refSlug);
+        writeSessionChannel(doc, refSlug);
+      } else if (rememberedSlug && rememberedSlug !== 'gundem') {
+        addSlug(rememberedSlug);
+        writeSessionChannel(doc, rememberedSlug);
+      } else if (sidebarSlug === 'gundem') {
+        addSlug('gundem');
+        writeSessionChannel(doc, 'gundem');
+      } else if (!sidebarSlug) {
+        const sessionSlug = readSessionChannel(doc);
+        if (sessionSlug) {
+          addSlug(sessionSlug);
+        }
+      }
     }
 
     if (found.length === 0) {
@@ -150,8 +420,13 @@
     }
 
     const specificChannel = found.find((slug) => slug !== 'gundem');
+    const resolvedChannel = specificChannel || found[0];
+    if (specificChannel && lookupKeys.length > 0) {
+      lookupKeys.forEach((key) => rememberTopicChannel(doc, key, specificChannel));
+    }
+
     return {
-      channel: specificChannel || found[0],
+      channel: resolvedChannel,
       channels: found
     };
   }
@@ -250,7 +525,7 @@
     const topicMeta = extractHeaderMeta(headerEl, pageUrl);
     if (!topicMeta) return null;
 
-    const detected = detectChannels(doc, pageUrl);
+    const detected = detectChannels(doc, pageUrl, null, topicMeta.eksiTopicId);
     const origin = resolveOrigin(pageUrl);
     const entries = extractEntriesWithin(doc, origin, MAX_ENTRIES_PER_INGEST);
 
@@ -472,10 +747,10 @@
     // 1A) Gündem / Kanal akışı gibi çoklu `.topic-item` sayfasıysa hepsini tek toplu pakette gönder
     const streamBatch = extractStreamBatchFromDom(doc, pageUrl);
     if (streamBatch && streamBatch.topics.length > 0) {
-      const batchSig = `BATCH:${streamBatch.topics
+      const batchSig = `BATCH:${streamBatch.channel}:${streamBatch.topics
         .map(
           (t) =>
-            `${t.topic.eksiTopicId}[${t.entries
+            `${t.channel}@${t.topic.eksiTopicId}[${t.entries
               .map((e) => `${e.entryId}@${quickTextFingerprint(e.content)}`)
               .join(',')}]`
         )
@@ -488,14 +763,15 @@
         });
         if (batchRes?.ok) {
           docState.lastIngestSignature = batchSig;
+          docState.lastDetectedChannel = streamBatch.channel;
           ingestedChanged = true;
         }
       }
     } else {
-      // 1B) Tekil başlık sayfasıysa ve parmak izi (entryId + metin özeti) değiştiyse gönder
+      // 1B) Tekil başlık sayfasıysa ve parmak izi (kanal + entryId + metin özeti) değiştiyse gönder
       const topicPayload = extractTopicFromDom(doc, pageUrl);
       if (topicPayload) {
-        const ingestSig = `${topicPayload.topic.eksiTopicId}:${topicPayload.entries
+        const ingestSig = `${topicPayload.channel}:${topicPayload.topic.eksiTopicId}:${topicPayload.entries
           .map((e) => `${e.entryId}@${quickTextFingerprint(e.content)}`)
           .join(',')}`;
 
@@ -506,6 +782,7 @@
           });
           if (ingestRes?.ok) {
             docState.lastIngestSignature = ingestSig;
+            docState.lastDetectedChannel = topicPayload.channel;
             ingestedChanged = true;
           }
         }
@@ -553,6 +830,14 @@
         const now = Date.now();
         if (now - docState.lastObserverLookupAt < OBSERVER_MIN_INTERVAL_MS) {
           return;
+        }
+
+        // Sol sütun AJAX ile sonradan yüklendiyse (#partial-index h2 değiştiyse) açık başlığın kanalını da tazele
+        const currentUrl = doc.location?.href || (typeof window !== 'undefined' ? window.location.href : '');
+        const sidebarSlug = extractChannelFromSidebarHeading(doc);
+        if (sidebarSlug && sidebarSlug !== docState.lastDetectedChannel && currentUrl) {
+          writeSessionChannel(doc, sidebarSlug);
+          await runPassiveCycle(doc, currentUrl);
         }
 
         const sidebar = extractSidebarTopicsFromDom(doc);
@@ -612,8 +897,50 @@
     return observer;
   }
 
+  // Pasif tıklama izleyici: Kullanıcı #teknoloji / debe / başıboşlar sol sütunundan bir başlığa tıkladığında
+  // (yeni sekmede veya normal gezinmede) o başlığın kaynağını yerel olarak hatırlar — sıfır ağ isteği!
+  function attachSafeChannelClickTracker(doc) {
+    if (!doc || typeof doc.addEventListener !== 'function') return;
+    const docState = getDocState(doc);
+    if (docState.clickTrackerAttached) return;
+    docState.clickTrackerAttached = true;
+
+    const { SELECTORS, parseTopicHref } = getSelectorsLib();
+    const handlePointerClick = (ev) => {
+      const target = ev.target;
+      if (!target || typeof target.closest !== 'function') return;
+      const anchor = target.closest('a[href]');
+      if (!anchor) return;
+      if (anchor.closest('#hidden-channels, #top-navigation, #options-dropdown')) return;
+
+      const href = anchor.getAttribute('href') || '';
+      const parsedTopic = parseTopicHref(href);
+      const parsedEntryId = extractEntryIdFromUrl(href);
+      if (!parsedTopic && !parsedEntryId) return;
+
+      const currentUrl =
+        doc.location?.href || (typeof window !== 'undefined' ? window.location.href : '');
+      const listChannel =
+        extractChannelFromUrl(currentUrl) ||
+        extractChannelFromSidebarHeading(doc) ||
+        extractChannelFromAnchor(doc.querySelector(SELECTORS.activeChannelNav));
+
+      if (!listChannel) return;
+      if (parsedTopic?.eksiTopicId) {
+        rememberTopicChannel(doc, `t:${parsedTopic.eksiTopicId}`, listChannel);
+      }
+      if (parsedEntryId > 0) {
+        rememberTopicChannel(doc, `e:${parsedEntryId}`, listChannel);
+      }
+    };
+
+    doc.addEventListener('click', handlePointerClick, true);
+    doc.addEventListener('auxclick', handlePointerClick, true);
+  }
+
   // Tarayıcı ortamında otomatik başlatma
   if (typeof document !== 'undefined' && typeof chrome !== 'undefined' && chrome.runtime?.sendMessage) {
+    attachSafeChannelClickTracker(document);
     runPassiveCycle(document, window.location.href);
     attachSafeSidebarObserver(document);
     attachSafeTopicNavigationObserver(document);

@@ -51,6 +51,10 @@ function isAllowedEksiUrl(urlOrPath) {
 
   if (
     lower === '/' ||
+    lower === '/debe' ||
+    lower.startsWith('/debe/') ||
+    lower === '/basiboslar' ||
+    lower.startsWith('/basiboslar/') ||
     lower.startsWith('/basliklar/') ||
     /^\/entry\/\d+\/?$/.test(lower) ||
     /^\/[^/?#]+--\d+\/?$/.test(lower)

@@ -15,9 +15,12 @@
     entryContent: '.content',
     entryAuthor: 'a.entry-author',
     entryDate: 'a.entry-date',
+    sidebarHeading:
+      '#partial-index h2, #index-section h2, #partial-index > h2, #index-section > h2',
     topicChannelLinks:
       '#topic-channels a[href*="/basliklar/kanal/"], section#topic-channels a[href*="/basliklar/kanal/"], .topic-channels a[href*="/basliklar/kanal/"], #topic-channel-info a[href*="/basliklar/kanal/"]',
-    activeChannelNav: 'nav#sub-navigation a.active, #sub-navigation a.active'
+    activeChannelNav:
+      'nav#sub-navigation li.active a, nav#sub-navigation a.active, #sub-navigation li.active a, #sub-navigation a.active'
   });
 
   const BLOCKED_PREFIXES = Object.freeze([
@@ -56,6 +59,10 @@
 
     return (
       lower === '/' ||
+      lower === '/debe' ||
+      lower.startsWith('/debe/') ||
+      lower === '/basiboslar' ||
+      lower.startsWith('/basiboslar/') ||
       lower.startsWith('/basliklar/') ||
       /^\/entry\/\d+\/?$/.test(lower) ||
       /^\/[^/?#]+--\d+\/?$/.test(lower)

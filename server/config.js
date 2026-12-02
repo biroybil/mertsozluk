@@ -11,16 +11,45 @@ const isProduction =
   (process.env.NODE_ENV === 'production' || Boolean(process.env.RENDER) || Boolean(process.env.VERCEL));
 
 const CHANNELS = [
-  { slug: 'gundem', name: 'Gündem' },
-  { slug: 'teknoloji', name: 'Teknoloji' },
-  { slug: 'bilim', name: 'Bilim' },
-  { slug: 'tarih', name: 'Tarih' },
-  { slug: 'ekonomi', name: 'Ekonomi' },
-  { slug: 'sinema', name: 'Sinema' },
-  { slug: 'edebiyat', name: 'Edebiyat' },
-  { slug: 'spor', name: 'Spor' },
-  { slug: 'saglik', name: 'Sağlık' }
+  { slug: 'gundem', name: 'Gündem', eksiPath: '/basliklar/gundem', group: 'special' },
+  { slug: 'teknoloji', name: 'Teknoloji', eksiPath: '/basliklar/kanal/teknoloji', group: 'channel' },
+  { slug: 'bilim', name: 'Bilim', eksiPath: '/basliklar/kanal/bilim', group: 'channel' },
+  { slug: 'tarih', name: 'Tarih', eksiPath: '/basliklar/kanal/tarih', group: 'channel' },
+  { slug: 'ekonomi', name: 'Ekonomi', eksiPath: '/basliklar/kanal/ekonomi', group: 'channel' },
+  { slug: 'sinema', name: 'Sinema', eksiPath: '/basliklar/kanal/sinema', group: 'channel' },
+  { slug: 'edebiyat', name: 'Edebiyat', eksiPath: '/basliklar/kanal/edebiyat', group: 'channel' },
+  { slug: 'spor', name: 'Spor', eksiPath: '/basliklar/kanal/spor', group: 'channel' },
+  { slug: 'saglik', name: 'Sağlık', eksiPath: '/basliklar/kanal/saglik', group: 'channel' }
 ];
+
+const SPECIAL_FEEDS = [
+  { slug: 'debe', name: 'Debe', eksiPath: '/debe', group: 'special' },
+  { slug: 'basiboslar', name: 'Başıboşlar', eksiPath: '/basliklar/basiboslar', group: 'special' }
+];
+
+const EXTRA_CHANNELS = [
+  { slug: 'haber', name: 'Haber', eksiPath: '/basliklar/kanal/haber', group: 'channel' },
+  { slug: 'egitim', name: 'Eğitim', eksiPath: '/basliklar/kanal/egitim', group: 'channel' },
+  { slug: 'muzik', name: 'Müzik', eksiPath: '/basliklar/kanal/muzik', group: 'channel' },
+  { slug: 'spoiler', name: 'Spoiler', eksiPath: '/basliklar/kanal/spoiler', group: 'channel' },
+  { slug: 'yasam', name: 'Yaşam', eksiPath: '/basliklar/kanal/yasam', group: 'channel' },
+  { slug: 'iliskiler', name: 'İlişkiler', eksiPath: '/basliklar/kanal/iliskiler', group: 'channel' },
+  { slug: 'siyaset', name: 'Siyaset', eksiPath: '/basliklar/kanal/siyaset', group: 'channel' },
+  { slug: 'sanat', name: 'Sanat', eksiPath: '/basliklar/kanal/sanat', group: 'channel' },
+  { slug: 'moda', name: 'Moda', eksiPath: '/basliklar/kanal/moda', group: 'channel' },
+  { slug: 'otomotiv', name: 'Otomotiv', eksiPath: '/basliklar/kanal/otomotiv', group: 'channel' },
+  { slug: 'magazin', name: 'Magazin', eksiPath: '/basliklar/kanal/magazin', group: 'channel' },
+  { slug: 'eksi-sozluk', name: 'Ekşi Sözlük', eksiPath: '/basliklar/kanal/eksi-sozluk', group: 'channel' },
+  { slug: 'motosiklet', name: 'Motosiklet', eksiPath: '/basliklar/kanal/motosiklet', group: 'channel' },
+  { slug: 'oyun', name: 'Oyun', eksiPath: '/basliklar/kanal/oyun', group: 'channel' },
+  { slug: 'anket', name: 'Anket', eksiPath: '/basliklar/kanal/anket', group: 'channel' },
+  { slug: 'tv', name: 'TV', eksiPath: '/basliklar/kanal/tv', group: 'channel' },
+  { slug: 'seyahat', name: 'Seyahat', eksiPath: '/basliklar/kanal/seyahat', group: 'channel' },
+  { slug: 'havacilik', name: 'Havacılık', eksiPath: '/basliklar/kanal/havacilik', group: 'channel' },
+  { slug: 'kripto', name: 'Kripto', eksiPath: '/basliklar/kanal/kripto', group: 'channel' }
+];
+
+const ALL_CHANNELS = [...CHANNELS, ...SPECIAL_FEEDS, ...EXTRA_CHANNELS];
 
 const FREE_TIER_GEMINI_MODELS = [
   'gemini-3.5-flash-lite',
@@ -92,7 +121,10 @@ const config = {
     maxEntryLookupPerIpPerMin: Math.max(5, Number(process.env.MAX_LOOKUP_PER_IP_PER_MIN || 20))
   },
   highDensityThreshold: 0.50,
-  channels: CHANNELS
+  channels: CHANNELS,
+  specialFeeds: SPECIAL_FEEDS,
+  extraChannels: EXTRA_CHANNELS,
+  allChannels: ALL_CHANNELS
 };
 
 module.exports = config;

@@ -387,4 +387,123 @@ describe('FAZ 6 — Mert Sözlük Üretim Güvenliği, Supabase (PG) Adaptörü,
       global.fetch = origFetch;
     }
   });
+
+  it('Gerçek Ekşi kanal takibi: #topic-channels yokken #partial-index h2, referrer, debe/başıboşlar ve tüm 30 kanal eksiksiz çalışmalı', async () => {
+    // 1) /api/status tam 9 ana + 2 özel akış (debe, başıboşlar) + 19 ekstra kanal = 30 öğe dönmeli
+    const stRes = await fetch(`${prodApiUrl}/api/status`);
+    assert.equal(stRes.status, 200);
+    const stData = await stRes.json();
+    assert.equal(stData.channels.length, 9);
+    assert.equal(stData.specialFeeds.length, 2);
+    assert.equal(stData.extraChannels.length, 19);
+    assert.equal(stData.allChannels.length, 30);
+    const slugs = new Set(stData.allChannels.map((c) => c.slug));
+    for (const expected of ['gundem', 'debe', 'basiboslar', 'teknoloji', 'otomotiv', 'kripto', 'havacilik', 'eksi-sozluk', 'iliskiler']) {
+      assert.ok(slugs.has(expected), `allChannels içinde ${expected} bulunmalı`);
+    }
+
+    // 2) /debe ve /basliklar/basiboslar allowlist'ten geçmeli
+    assert.equal(extSelectors.isAllowedPageUrl('https://eksisozluk.com/debe'), true);
+    assert.equal(extSelectors.isAllowedPageUrl('https://eksisozluk.com/basliklar/basiboslar'), true);
+
+    // 3) Gerçek Ekşi (girişsiz): #topic-channels YOK, ama sol sütun başlığı (#partial-index h2) "#teknoloji"
+    const noTopicChannelsHtml = `
+      <!doctype html><html><body>
+        <nav id="partial-index">
+          <h2>#teknoloji <a class="refresh">↻</a></h2>
+          <ul class="topic-list"><li><a href="/samsung-galaxy-s23-ultra--6871263">samsung galaxy s23 ultra</a></li></ul>
+        </nav>
+        <main>
+          <h1 id="title" data-id="6871263" data-slug="samsung-galaxy-s23-ultra" data-title="samsung galaxy s23 ultra">
+            <a href="/samsung-galaxy-s23-ultra--6871263"><span itemprop="name">samsung galaxy s23 ultra</span></a>
+          </h1>
+          <ul id="entry-item-list">
+            <li data-id="687126301" data-author="donanimci">
+              <div class="content">Snapdragon 8 Gen 2 mimarisi ve 200 MP sensör optik sabitleme performansı teknik ölçümlere göre batarya verimliliğini belirgin şekilde artırır.</div>
+              <footer><a class="entry-date" href="/entry/687126301">02.12.2026 21:00</a><a class="entry-author">donanimci</a></footer>
+            </li>
+          </ul>
+        </main>
+      </body></html>
+    `;
+    const techTopicUrl = `${mockEksiUrl}/samsung-galaxy-s23-ultra--6871263`;
+    const domSidebar = new JSDOM(noTopicChannelsHtml, { url: techTopicUrl });
+    domSidebar.window.SuzgecSelectors = extSelectors;
+    const extractedSidebar = extContent.extractTopicFromDom(domSidebar.window.document, techTopicUrl);
+    domSidebar.window.close();
+    assert.ok(extractedSidebar);
+    assert.equal(extractedSidebar.channel, 'teknoloji', 'Sol sütundaki #teknoloji başlığı kanalı doğru tespit etmeli');
+
+    // 4) Girişsiz Ekşi'de sol sütun varsayılan "gündem"e dönse bile document.referrer /basliklar/kanal/otomotiv veya /debe ise onu korumalı!
+    const referrerResetHtml = `
+      <!doctype html><html><body>
+        <nav id="partial-index"><h2>gündem</h2></nav>
+        <main>
+          <h1 id="title" data-id="778899" data-slug="elektrikli-arac-batarya-omru" data-title="elektrikli araç batarya ömrü">
+            <a href="/elektrikli-arac-batarya-omru--778899"><span itemprop="name">elektrikli araç batarya ömrü</span></a>
+          </h1>
+          <ul id="entry-item-list">
+            <li data-id="77889901" data-author="muhendis">
+              <div class="content">LFP batarya kimyası döngü ömrü ve termal kararlılık açısından NMC hücrelere göre farklı şarj eğrileri ve kapasite koruma oranları sunar.</div>
+              <footer><a class="entry-date" href="/entry/77889901">02.12.2026 21:15</a><a class="entry-author">muhendis</a></footer>
+            </li>
+          </ul>
+        </main>
+      </body></html>
+    `;
+    const autoTopicUrl = `${mockEksiUrl}/elektrikli-arac-batarya-omru--778899`;
+    const domRef = new JSDOM(referrerResetHtml, {
+      url: autoTopicUrl,
+      referrer: `${mockEksiUrl}/basliklar/kanal/otomotiv`
+    });
+    domRef.window.SuzgecSelectors = extSelectors;
+    const extractedRef = extContent.extractTopicFromDom(domRef.window.document, autoTopicUrl);
+    domRef.window.close();
+    assert.ok(extractedRef);
+    assert.equal(extractedRef.channel, 'otomotiv', 'document.referrer içindeki /basliklar/kanal/otomotiv varsayılan gündem sol sütunundan öncelikli olmalı');
+
+    // 5) DEBE referrer doğrulaması
+    const domDebe = new JSDOM(referrerResetHtml, {
+      url: autoTopicUrl,
+      referrer: `${mockEksiUrl}/debe`
+    });
+    domDebe.window.SuzgecSelectors = extSelectors;
+    const extractedDebe = extContent.extractTopicFromDom(domDebe.window.document, autoTopicUrl);
+    domDebe.window.close();
+    assert.equal(extractedDebe.channel, 'debe', 'DEBE sayfasından açılan başlık debe akışına atanmalı');
+
+    // 6) Backend ingest: Önce yanlışlıkla 'gundem' olarak kayıtlı başlık, #teknoloji olarak yeniden gelince gündemden çıkıp teknolojiye geçmeli!
+    const fakeKey = 'AIzaSyRealChannelFixTestKey123';
+    const firstGundem = await fetch(`${prodApiUrl}/api/ingest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-User-Gemini-Key': fakeKey },
+      body: JSON.stringify({ ...extractedSidebar, channel: 'gundem', channels: ['gundem'] })
+    });
+    assert.equal(firstGundem.status, 200);
+
+    const fixedTech = await fetch(`${prodApiUrl}/api/ingest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-User-Gemini-Key': fakeKey },
+      body: JSON.stringify(extractedSidebar)
+    });
+    assert.equal(fixedTech.status, 200);
+
+    const autoIngest = await fetch(`${prodApiUrl}/api/ingest`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-User-Gemini-Key': fakeKey },
+      body: JSON.stringify(extractedRef)
+    });
+    assert.equal(autoIngest.status, 200);
+
+    const techFeed = await (await fetch(`${prodApiUrl}/api/topics?channel=teknoloji&minInfoRatio=0.5`)).json();
+    const gundemFeed = await (await fetch(`${prodApiUrl}/api/topics?channel=gundem&minInfoRatio=0.5`)).json();
+    const otomotivFeed = await (await fetch(`${prodApiUrl}/api/topics?channel=otomotiv&minInfoRatio=0.5`)).json();
+    const yogunFeed = await (await fetch(`${prodApiUrl}/api/topics?channel=yogun&minInfoRatio=0.5`)).json();
+
+    assert.ok(techFeed.topics.some((t) => t.eksiTopicId === 6871263), 'samsung galaxy s23 ultra #teknoloji kanalında görünmeli');
+    assert.equal(gundemFeed.topics.some((t) => t.eksiTopicId === 6871263), false, 'samsung galaxy s23 ultra artık #gündem kanalında görünmemeli');
+    assert.ok(otomotivFeed.topics.some((t) => t.eksiTopicId === 778899), 'Yeni #otomotiv kanalı başlığı kendi kanalında görünmeli');
+    assert.ok(yogunFeed.topics.some((t) => t.eksiTopicId === 6871263), '#yoğun sayfası tüm kanalları göstermeli');
+    assert.ok(yogunFeed.topics.some((t) => t.eksiTopicId === 778899), '#yoğun sayfası #otomotiv başlığını da göstermeli');
+  });
 });
