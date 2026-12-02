@@ -2,6 +2,7 @@ const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const config = require('./config');
+const { getDbDialect } = require('./db/pool');
 const { classifierService } = require('./services/classifier');
 const { getRuntimeState, applyRuntimeSettings } = require('./services/runtimeSettings');
 const {
@@ -11,14 +12,107 @@ const {
   listTopics,
   getTopicEntries,
   getEntryRevisions,
+  getSampleEntries,
+  lookupEntryByQuery,
   searchTopics,
   lookupTopics,
   reclassifyTopic
 } = require('./services/topicService');
 
-function createApp({ eksiBaseUrl, classifier = classifierService } = {}) {
+function extractUserGeminiKey(req) {
+  const raw = String(req.get('x-user-gemini-key') || '').trim();
+  if (!raw || raw.length < 10 || raw.length > 256) return '';
+  return raw;
+}
+
+function createIpRateLimiter({
+  maxPerMinute = 30,
+  windowMs = 60000,
+  bypassWithUserKey = true,
+  enabled = true
+} = {}) {
+  const buckets = new Map();
+
+  return (req, res, next) => {
+    if (!enabled) return next();
+    if (bypassWithUserKey && extractUserGeminiKey(req)) {
+      return next();
+    }
+
+    const now = Date.now();
+    const ip = String(req.ip || req.socket?.remoteAddress || 'unknown');
+    const prev = buckets.get(ip) || [];
+    const fresh = prev.filter((ts) => now - ts < windowMs);
+
+    if (fresh.length >= maxPerMinute) {
+      const retrySec = Math.max(1, Math.ceil((windowMs - (now - fresh[0])) / 1000));
+      res.setHeader('Retry-After', String(retrySec));
+      return res.status(429).json({
+        ok: false,
+        error: `Çok fazla istek gönderildi. ${retrySec} saniye sonra tekrar deneyin veya kendi Gemini API anahtarınızı ekleyin.`
+      });
+    }
+
+    fresh.push(now);
+    buckets.set(ip, fresh);
+
+    if (buckets.size > 2000) {
+      for (const [k, list] of buckets.entries()) {
+        if (!list.length || now - list[list.length - 1] >= windowMs) {
+          buckets.delete(k);
+        }
+      }
+    }
+
+    return next();
+  };
+}
+
+function createApp({
+  eksiBaseUrl,
+  classifier = classifierService,
+  isProduction = config.isProduction,
+  adminToken = config.adminToken,
+  enableRateLimit = !config.isTestEnv,
+  rateLimitOverrides = {}
+} = {}) {
   const app = express();
+  app.set('trust proxy', 1);
+
   const resolveEksiBaseUrl = () => eksiBaseUrl || config.eksiBaseUrl;
+
+  const isAdminAuthorized = (req) => {
+    if (!isProduction) return true;
+    const expected = String(adminToken || '').trim();
+    if (!expected) return false;
+    const provided = String(req.get('x-admin-token') || '').trim();
+    return provided.length > 0 && provided === expected;
+  };
+
+  const requireAdminInProduction = (req, res, next) => {
+    if (isAdminAuthorized(req)) return next();
+    return res.status(403).json({
+      ok: false,
+      error:
+        'Bu yönetim işlemi canlı üretim ortamında kilitlidir. Kendi Gemini API anahtarınızı tarayıcınızdan (BYOK) güvenle kullanabilirsiniz.'
+    });
+  };
+
+  const ingestLimiter = createIpRateLimiter({
+    maxPerMinute:
+      rateLimitOverrides.ingestPerMin || config.safety.maxIngestRequestsPerIpPerMin,
+    windowMs: config.safety.rateLimitWindowMs,
+    bypassWithUserKey: true,
+    enabled: enableRateLimit
+  });
+
+  const lookupLimiter = createIpRateLimiter({
+    maxPerMinute:
+      rateLimitOverrides.lookupPerMin || config.safety.maxEntryLookupPerIpPerMin,
+    windowMs: config.safety.rateLimitWindowMs,
+    bypassWithUserKey: true,
+    enabled: enableRateLimit
+  });
 
   // Chrome Eklentisi ve Private Network Access (PNA) uyumluluğu
   app.use((req, res, next) => {
@@ -28,10 +122,15 @@ function createApp({ eksiBaseUrl, classifier = classifierService } = {}) {
     next();
   });
 
-  app.use(cors());
+  app.use(
+    cors({
+      origin: true,
+      allowedHeaders: ['Content-Type', 'X-User-Gemini-Key', 'X-Admin-Token']
+    })
+  );
   app.use(express.json({ limit: '2mb' }));
 
-  // Statik Web Arayüzü (Faz 3: public/)
+  // Statik Web Arayüzü (public/)
   const publicDir = path.join(__dirname, '..', 'public');
   app.get('/favicon.ico', (_req, res) => res.status(204).end());
   app.use(express.static(publicDir));
@@ -44,7 +143,11 @@ function createApp({ eksiBaseUrl, classifier = classifierService } = {}) {
     });
     res.json({
       ok: true,
-      service: 'suzgec-api',
+      appName: config.appName,
+      service: 'mert-sozluk-api',
+      isProduction: Boolean(isProduction),
+      dbDialect: getDbDialect(),
+      supportsUserApiKey: true,
       preset: runtime.preset,
       eksiSource: runtime.eksiSource,
       eksiBaseUrl: resolveEksiBaseUrl(),
@@ -54,34 +157,56 @@ function createApp({ eksiBaseUrl, classifier = classifierService } = {}) {
     });
   });
 
-  // Gerçek <-> Mock Canlı Çalışma Zamanı Ayarları
+  // Gerçek <-> Mock Canlı Çalışma Zamanı Ayarları (üretimde salt okunur / admin korumalı)
   app.get('/api/runtime-config', (_req, res) => {
-    res.json(
-      getRuntimeState({
-        classifier,
-        eksiBaseUrlOverride: eksiBaseUrl
-      })
-    );
+    const state = getRuntimeState({
+      classifier,
+      eksiBaseUrlOverride: eksiBaseUrl
+    });
+    res.json({
+      ...state,
+      appName: config.appName,
+      isProduction: Boolean(isProduction),
+      dbDialect: getDbDialect(),
+      supportsUserApiKey: true,
+      canEditServerConfig: !isProduction
+    });
   });
 
-  app.post('/api/runtime-config', (req, res, next) => {
+  app.post('/api/runtime-config', requireAdminInProduction, (req, res, next) => {
     try {
-      const persist = req.body?.persist !== false;
+      const persist = !isProduction && req.body?.persist !== false;
       const updated = applyRuntimeSettings(req.body || {}, {
         classifier,
         persist
       });
-      res.json(updated);
+      res.json({
+        ...updated,
+        isProduction: Boolean(isProduction),
+        canEditServerConfig: !isProduction
+      });
     } catch (err) {
       next(err);
     }
   });
 
-  app.post('/api/runtime-config/test-gemini', async (req, res, next) => {
+  app.post('/api/runtime-config/test-gemini', lookupLimiter, async (req, res, next) => {
     try {
+      const userHeaderKey = extractUserGeminiKey(req);
+      const bodyKey = typeof req.body?.geminiApiKey === 'string' ? req.body.geminiApiKey.trim() : '';
+      const explicitKey = userHeaderKey || bodyKey;
+
+      if (isProduction && !explicitKey && !isAdminAuthorized(req)) {
+        return res.status(403).json({
+          ok: false,
+          error: 'Canlı ortamda sunucu anahtarı doğrudan test edilemez; kendi Gemini API anahtarınızı girerek test edebilirsiniz.'
+        });
+      }
+
       const result = await classifier.testGeminiConnection({
-        apiKey: req.body?.geminiApiKey,
-        model: req.body?.geminiModel
+        apiKey: explicitKey,
+        model: req.body?.geminiModel,
+        isUserScoped: Boolean(explicitKey)
       });
       res.json(result);
     } catch (err) {
@@ -93,8 +218,8 @@ function createApp({ eksiBaseUrl, classifier = classifierService } = {}) {
     res.json({ channels: config.channels });
   });
 
-  // Kanal Senkronizasyonu (HTML ayrıştırma + önbellekli AI sınıflandırma)
-  app.post('/api/sync/:channel', async (req, res, next) => {
+  // Kanal Senkronizasyonu (Sadece yerel test/mock modunda veya admin izniyle)
+  app.post('/api/sync/:channel', requireAdminInProduction, async (req, res, next) => {
     try {
       const result = await syncChannel(req.params.channel, {
         baseUrl: resolveEksiBaseUrl(),
@@ -106,8 +231,8 @@ function createApp({ eksiBaseUrl, classifier = classifierService } = {}) {
     }
   });
 
-  // Tüm 9 Kanalı Tek Seferde Senkronize Etme (#3 Cold Start)
-  app.post('/api/sync-all', async (_req, res, next) => {
+  // Tüm 9 Kanalı Tek Seferde Senkronize Etme (#3 Cold Start — üretimde kilitli)
+  app.post('/api/sync-all', requireAdminInProduction, async (_req, res, next) => {
     try {
       const currentBase = resolveEksiBaseUrl();
       let totalTopics = 0;
@@ -143,20 +268,26 @@ function createApp({ eksiBaseUrl, classifier = classifierService } = {}) {
     }
   });
 
-  // Pasif Chrome Eklentisi Tekil Başlık Besleme Ucu
-  app.post('/api/ingest', async (req, res, next) => {
+  // Pasif Chrome Eklentisi Tekil Başlık / Tekil Entry Besleme Ucu (BYOK destekli)
+  app.post('/api/ingest', ingestLimiter, async (req, res, next) => {
     try {
-      const result = await ingestFromExtension(req.body, { classifier });
+      const result = await ingestFromExtension(req.body, {
+        classifier,
+        overrideApiKey: extractUserGeminiKey(req)
+      });
       res.status(200).json(result);
     } catch (err) {
       next(err);
     }
   });
 
-  // Pasif Chrome Eklentisi Kanal Akışı Çoklu Başlık (.topic-item) Besleme Ucu (Tek Batch AI Çağrısı)
-  app.post('/api/ingest-batch', async (req, res, next) => {
+  // Pasif Chrome Eklentisi Kanal Akışı Çoklu Başlık (.topic-item) Besleme Ucu (Tek Batch AI Çağrısı, BYOK destekli)
+  app.post('/api/ingest-batch', ingestLimiter, async (req, res, next) => {
     try {
-      const result = await ingestBatchFromExtension(req.body, { classifier });
+      const result = await ingestBatchFromExtension(req.body, {
+        classifier,
+        overrideApiKey: extractUserGeminiKey(req)
+      });
       res.status(200).json(result);
     } catch (err) {
       next(err);
@@ -204,6 +335,32 @@ function createApp({ eksiBaseUrl, classifier = classifierService } = {}) {
     }
   });
 
+  // Entry No veya Ekşi Entry Linki ile Anlık System-1 Karar Sorgulama (Yeni entry ekleme formu YOK!)
+  app.get('/api/entries/samples', async (req, res, next) => {
+    try {
+      const samples = await getSampleEntries({
+        baseUrl: resolveEksiBaseUrl(),
+        limit: req.query.limit || 4
+      });
+      res.json({ ok: true, samples });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/entries/lookup', lookupLimiter, async (req, res, next) => {
+    try {
+      const result = await lookupEntryByQuery(req.query.q || '', {
+        baseUrl: resolveEksiBaseUrl(),
+        classifier,
+        overrideApiKey: extractUserGeminiKey(req)
+      });
+      res.json(result);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   // Okuyucu: Düzenlenmiş Yorumun Geçmiş Sürümleri ve AI Karar Farkı
   app.get('/api/entries/:entryId/revisions', async (req, res, next) => {
     try {
@@ -214,10 +371,21 @@ function createApp({ eksiBaseUrl, classifier = classifierService } = {}) {
     }
   });
 
-  // Seçili Başlığı Aktif Karar Motoruyla Yeniden Sınıflandırma
-  app.post('/api/topics/:id/reclassify', async (req, res, next) => {
+  // Seçili Başlığı Aktif Karar Motoruyla Yeniden Sınıflandırma (BYOK ile herkese, sunucu anahtarıyla rate-limitli)
+  app.post('/api/topics/:id/reclassify', lookupLimiter, async (req, res, next) => {
     try {
-      const result = await reclassifyTopic(req.params.id, { classifier });
+      const overrideApiKey = extractUserGeminiKey(req);
+      if (isProduction && !overrideApiKey && !isAdminAuthorized(req)) {
+        return res.status(403).json({
+          ok: false,
+          error:
+            'Canlı ortamda toplu yeniden sınıflandırma için kendi Gemini API anahtarınızı ekleyin.'
+        });
+      }
+      const result = await reclassifyTopic(req.params.id, {
+        classifier,
+        overrideApiKey
+      });
       res.json(result);
     } catch (err) {
       next(err);
@@ -268,4 +436,4 @@ function createApp({ eksiBaseUrl, classifier = classifierService } = {}) {
   return app;
 }
 
-module.exports = { createApp };
+module.exports = { createApp, extractUserGeminiKey, createIpRateLimiter };

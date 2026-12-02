@@ -1,7 +1,7 @@
 {
-  "name": "suzgec-ai",
+  "name": "mert-sozluk",
   "version": "1.0.0",
-  "description": "Süzgeç AI — Ekşi Sözlük Niyet Odaklı Kürasyon ve Akıllı Okuyucu MVP",
+  "description": "Mert Sözlük (Süzgeç AI) — Ekşi Sözlük için Jev / System-1 İnce Karar Katmanı",
   "private": true,
   "type": "commonjs",
   "scripts": {
@@ -10,19 +10,23 @@
     "start:mock": "node mock-eksi/server.js",
     "db:migrate": "node server/db/migrate.js",
     "seed": "node scripts/seed.js",
-    "test": "node --test --test-concurrency=1 tests/phase1.test.js tests/phase2.test.js tests/phase3.test.js tests/phase4.test.js tests/phase5.uat.test.js",
+    "sync:supabase": "node scripts/sync-to-supabase.js",
+    "pack:extension": "node scripts/pack-extension.js",
+    "test": "node --test --test-concurrency=1 tests/phase1.test.js tests/phase2.test.js tests/phase3.test.js tests/phase4.test.js tests/phase5.uat.test.js tests/phase6.prod.test.js",
     "test:phase1": "node --test tests/phase1.test.js",
     "test:phase2": "node --test tests/phase2.test.js",
     "test:phase3": "node --test tests/phase3.test.js",
     "test:phase4": "node --test tests/phase4.test.js",
-    "test:uat": "node --test tests/phase5.uat.test.js"
+    "test:uat": "node --test tests/phase5.uat.test.js",
+    "test:phase6": "node --test tests/phase6.prod.test.js"
   },
   "dependencies": {
     "cheerio": "^1.0.0",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
-    "mysql2": "^3.12.0"
+    "mysql2": "^3.12.0",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
     "jsdom": "^29.1.1"

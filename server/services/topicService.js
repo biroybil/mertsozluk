@@ -1,5 +1,5 @@
 const config = require('../config');
-const { getPool } = require('../db/pool');
+const { getPool, isPostgres } = require('../db/pool');
 const { classifierService, VALID_CATEGORIES } = require('./classifier');
 const { parseChannelHtml, parseTopicHtml } = require('./htmlParser');
 const { isAllowedEksiUrl, parseTopicUrl } = require('../shared/selectors');
@@ -112,7 +112,8 @@ async function processIncomingEntriesWithRevisions({
   pool,
   incomingEntries,
   defaultTopicTitle,
-  classifier
+  classifier,
+  overrideApiKey = ''
 }) {
   if (!incomingEntries || incomingEntries.length === 0) {
     return {
@@ -231,7 +232,9 @@ async function processIncomingEntriesWithRevisions({
   const needsAiBatch = [...brandNewEntries, ...significantEdits];
   if (needsAiBatch.length > 0) {
     const fallbackTitle = defaultTopicTitle || needsAiBatch[0].topicTitle || 'Ekşi Başlığı';
-    const decisionsMap = await classifier.classifyEntries(fallbackTitle, needsAiBatch);
+    const decisionsMap = await classifier.classifyEntries(fallbackTitle, needsAiBatch, {
+      overrideApiKey
+    });
 
     if (brandNewEntries.length > 0) {
       const insertValues = brandNewEntries.map((entry) => {
@@ -255,14 +258,20 @@ async function processIncomingEntriesWithRevisions({
         ];
       });
 
-      await pool.query(
-        `INSERT IGNORE INTO entries (
-           entry_id, topic_id, author, entry_date, content, content_hash, permalink,
-           category, score, prob_bilgi, prob_mizah, prob_ironi, prob_yakinma,
-           classifier_provider, revision_count
-         ) VALUES ?`,
-        [insertValues]
-      );
+      const insertEntriesSql = isPostgres()
+        ? `INSERT INTO entries (
+             entry_id, topic_id, author, entry_date, content, content_hash, permalink,
+             category, score, prob_bilgi, prob_mizah, prob_ironi, prob_yakinma,
+             classifier_provider, revision_count
+           ) VALUES ?
+           ON CONFLICT (entry_id) DO NOTHING`
+        : `INSERT IGNORE INTO entries (
+             entry_id, topic_id, author, entry_date, content, content_hash, permalink,
+             category, score, prob_bilgi, prob_mizah, prob_ironi, prob_yakinma,
+             classifier_provider, revision_count
+           ) VALUES ?`;
+
+      await pool.query(insertEntriesSql, [insertValues]);
     }
 
     for (const edit of significantEdits) {
@@ -343,10 +352,10 @@ async function recalculateTopicRatios(pool, internalTopicId) {
   const [rows] = await pool.query(
     `SELECT
        COUNT(*) AS total,
-       SUM(category = 'bilgi') AS bilgi_cnt,
-       SUM(category = 'mizah') AS mizah_cnt,
-       SUM(category = 'ironi') AS ironi_cnt,
-       SUM(category = 'yakinma') AS yakinma_cnt
+       SUM(CASE WHEN category = 'bilgi' THEN 1 ELSE 0 END) AS bilgi_cnt,
+       SUM(CASE WHEN category = 'mizah' THEN 1 ELSE 0 END) AS mizah_cnt,
+       SUM(CASE WHEN category = 'ironi' THEN 1 ELSE 0 END) AS ironi_cnt,
+       SUM(CASE WHEN category = 'yakinma' THEN 1 ELSE 0 END) AS yakinma_cnt
      FROM entries
      WHERE topic_id = ?`,
     [internalTopicId]
@@ -390,7 +399,8 @@ async function upsertTopicAndClassifyEntries({
   topic,
   entries,
   channel = 'gundem',
-  classifier = classifierService
+  classifier = classifierService,
+  overrideApiKey = ''
 }) {
   const pool = getPool();
   const cleanChannel = String(channel || 'gundem').toLowerCase().trim() || 'gundem';
@@ -405,23 +415,31 @@ async function upsertTopicAndClassifyEntries({
     throw err;
   }
 
-  await pool.query(
-    `INSERT INTO topics (eksi_topic_id, slug, title, channel, source_url)
-     VALUES (?, ?, ?, ?, ?)
-     ON DUPLICATE KEY UPDATE
-       slug = VALUES(slug),
-       title = VALUES(title),
-       source_url = VALUES(source_url)`,
-    [eksiTopicId, slug, title, cleanChannel, sourceUrl]
-  );
+  const upsertTopicSql = isPostgres()
+    ? `INSERT INTO topics (eksi_topic_id, slug, title, channel, source_url)
+       VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT (eksi_topic_id) DO UPDATE SET
+         slug = EXCLUDED.slug,
+         title = EXCLUDED.title,
+         source_url = EXCLUDED.source_url,
+         updated_at = NOW()`
+    : `INSERT INTO topics (eksi_topic_id, slug, title, channel, source_url)
+       VALUES (?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+         slug = VALUES(slug),
+         title = VALUES(title),
+         source_url = VALUES(source_url)`;
+
+  await pool.query(upsertTopicSql, [eksiTopicId, slug, title, cleanChannel, sourceUrl]);
 
   const [topicRows] = await pool.query(`SELECT * FROM topics WHERE eksi_topic_id = ?`, [eksiTopicId]);
   const topicRow = topicRows[0];
 
-  await pool.query(
-    `INSERT IGNORE INTO topic_channels (topic_id, channel) VALUES (?, ?)`,
-    [topicRow.id, cleanChannel]
-  );
+  const insertChannelSql = isPostgres()
+    ? `INSERT INTO topic_channels (topic_id, channel) VALUES (?, ?) ON CONFLICT (topic_id, channel) DO NOTHING`
+    : `INSERT IGNORE INTO topic_channels (topic_id, channel) VALUES (?, ?)`;
+
+  await pool.query(insertChannelSql, [topicRow.id, cleanChannel]);
 
   // Gelen entry listesini tekilleştir ve doğrula
   const validEntriesMap = new Map();
@@ -450,7 +468,8 @@ async function upsertTopicAndClassifyEntries({
     pool,
     incomingEntries: uniqueIncoming,
     defaultTopicTitle: title,
-    classifier
+    classifier,
+    overrideApiKey
   });
 
   const updatedTopic = await recalculateTopicRatios(pool, topicRow.id);
@@ -544,7 +563,10 @@ async function syncChannel(channelSlug, { baseUrl = config.eksiBaseUrl, classifi
 /**
  * POST /api/ingest — Pasif Chrome eklentisinden okunan DOM verisini doğrular, sınırlar ve kaydeder.
  */
-async function ingestFromExtension(payload, { classifier = classifierService } = {}) {
+async function ingestFromExtension(
+  payload,
+  { classifier = classifierService, overrideApiKey = '' } = {}
+) {
   if (!payload || typeof payload !== 'object') {
     const err = new Error('Geçersiz ingest gövdesi.');
     err.statusCode = 400;
@@ -595,7 +617,8 @@ async function ingestFromExtension(payload, { classifier = classifierService } =
     },
     entries,
     channel,
-    classifier
+    classifier,
+    overrideApiKey
   })
     .then((result) => ({ ok: true, ...result }))
     .finally(() => {
@@ -610,7 +633,10 @@ async function ingestFromExtension(payload, { classifier = classifierService } =
  * POST /api/ingest-batch — Gerçek Ekşi kanal/gündem akış sayfasındaki (.topic-item) çoklu başlıkları
  * TEK BİR toplu Gemini çağrısıyla (1 RPM) sınıflandırıp kaydeder.
  */
-async function ingestBatchFromExtension(payload, { classifier = classifierService } = {}) {
+async function ingestBatchFromExtension(
+  payload,
+  { classifier = classifierService, overrideApiKey = '' } = {}
+) {
   if (!payload || typeof payload !== 'object') {
     const err = new Error('Geçersiz ingest-batch gövdesi.');
     err.statusCode = 400;
@@ -653,15 +679,22 @@ async function ingestBatchFromExtension(payload, { classifier = classifierServic
     if (!eksiTopicId || !title) continue;
 
     const sourceUrl = `${originBase}/${slug}--${eksiTopicId}`;
-    await pool.query(
-      `INSERT INTO topics (eksi_topic_id, slug, title, channel, source_url)
-       VALUES (?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE
-         slug = VALUES(slug),
-         title = VALUES(title),
-         source_url = VALUES(source_url)`,
-      [eksiTopicId, slug, title, primaryChannel, sourceUrl]
-    );
+    const upsertTopicSql = isPostgres()
+      ? `INSERT INTO topics (eksi_topic_id, slug, title, channel, source_url)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (eksi_topic_id) DO UPDATE SET
+           slug = EXCLUDED.slug,
+           title = EXCLUDED.title,
+           source_url = EXCLUDED.source_url,
+           updated_at = NOW()`
+      : `INSERT INTO topics (eksi_topic_id, slug, title, channel, source_url)
+         VALUES (?, ?, ?, ?, ?)
+         ON DUPLICATE KEY UPDATE
+           slug = VALUES(slug),
+           title = VALUES(title),
+           source_url = VALUES(source_url)`;
+
+    await pool.query(upsertTopicSql, [eksiTopicId, slug, title, primaryChannel, sourceUrl]);
 
     const [tRows] = await pool.query(`SELECT * FROM topics WHERE eksi_topic_id = ?`, [eksiTopicId]);
     const topicRow = tRows[0];
@@ -671,11 +704,11 @@ async function ingestBatchFromExtension(payload, { classifier = classifierServic
     if (Array.isArray(item.channels)) {
       item.channels.forEach((ch) => itemChannels.add(normalizeChannelSlug(ch)));
     }
+    const insertChannelSql = isPostgres()
+      ? `INSERT INTO topic_channels (topic_id, channel) VALUES (?, ?) ON CONFLICT (topic_id, channel) DO NOTHING`
+      : `INSERT IGNORE INTO topic_channels (topic_id, channel) VALUES (?, ?)`;
     for (const chSlug of itemChannels) {
-      await pool.query(
-        `INSERT IGNORE INTO topic_channels (topic_id, channel) VALUES (?, ?)`,
-        [topicRow.id, chSlug]
-      );
+      await pool.query(insertChannelSql, [topicRow.id, chSlug]);
     }
 
     preparedTopics.push(topicRow);
@@ -707,7 +740,8 @@ async function ingestBatchFromExtension(payload, { classifier = classifierServic
     pool,
     incomingEntries: allIncoming,
     defaultTopicTitle: allIncoming[0]?.topicTitle || 'Ekşi Başlığı',
-    classifier
+    classifier,
+    overrideApiKey
   });
 
   const updatedTopics = [];
@@ -784,7 +818,7 @@ async function getTopicEntries(
   }
 
   const [topicRows] = await pool.query(
-    `SELECT * FROM topics WHERE id = ? OR eksi_topic_id = ? ORDER BY (eksi_topic_id = ?) DESC LIMIT 1`,
+    `SELECT * FROM topics WHERE id = ? OR eksi_topic_id = ? ORDER BY CASE WHEN eksi_topic_id = ? THEN 0 ELSE 1 END ASC LIMIT 1`,
     [numericId, numericId, numericId]
   );
 
@@ -891,25 +925,28 @@ async function searchTopics({ q = '', mode = 'full', baseUrl = config.eksiBaseUr
   const tokens = toLowerTr(cleaned).split(' ').filter(Boolean);
   const mergedById = new Map();
 
-  // 1) Birincil Arama: MySQL FULLTEXT IN BOOLEAN MODE
-  const ftTokens = tokens.filter((t) => t.length >= 2).map((t) => `+${t}*`);
-  if (ftTokens.length > 0) {
-    const booleanExpr = ftTokens.join(' ');
-    const [ftRows] = await pool.query(
-      `SELECT *, MATCH(title) AGAINST(? IN BOOLEAN MODE) AS relevance
-       FROM topics
-       WHERE entry_count > 0
-         AND MATCH(title) AGAINST(? IN BOOLEAN MODE)${sourceClause}
-       ORDER BY info_ratio DESC, relevance DESC, entry_count DESC`,
-      [booleanExpr, booleanExpr]
-    );
-    for (const row of ftRows) {
-      mergedById.set(Number(row.id), row);
+  // 1) Birincil Arama: MySQL'de FULLTEXT IN BOOLEAN MODE; PostgreSQL'de ILIKE hibrit arama
+  if (!isPostgres()) {
+    const ftTokens = tokens.filter((t) => t.length >= 2).map((t) => `+${t}*`);
+    if (ftTokens.length > 0) {
+      const booleanExpr = ftTokens.join(' ');
+      const [ftRows] = await pool.query(
+        `SELECT *, MATCH(title) AGAINST(? IN BOOLEAN MODE) AS relevance
+         FROM topics
+         WHERE entry_count > 0
+           AND MATCH(title) AGAINST(? IN BOOLEAN MODE)${sourceClause}
+         ORDER BY info_ratio DESC, relevance DESC, entry_count DESC`,
+        [booleanExpr, booleanExpr]
+      );
+      for (const row of ftRows) {
+        mergedById.set(Number(row.id), row);
+      }
     }
   }
 
-  // 2) Hibrit Yedek (#5): 2 harfli kelimeler ("ai", "js", "ev") veya Türkçe ek yedeği için LIKE tamamlayıcısı
-  const likeClauses = tokens.map(() => `title LIKE ?`);
+  // 2) Hibrit Yedek (#5) & PostgreSQL Birincil Arama: Türkçe kısa kelime/ek uyumlu LIKE / ILIKE
+  const likeOp = isPostgres() ? 'ILIKE' : 'LIKE';
+  const likeClauses = tokens.map(() => `title ${likeOp} ?`);
   const likeParams = tokens.map((t) => `%${t}%`);
   const [likeRows] = await pool.query(
     `SELECT *
@@ -1089,7 +1126,10 @@ async function lookupTopics({ topicIds = [], urls = [] } = {}) {
 /**
  * POST /api/topics/:id/reclassify — Seçili başlığın önbellekteki entry'lerini aktif karar motoruyla yeniden sınıflandırır.
  */
-async function reclassifyTopic(topicIdentifier, { classifier = classifierService } = {}) {
+async function reclassifyTopic(
+  topicIdentifier,
+  { classifier = classifierService, overrideApiKey = '' } = {}
+) {
   const pool = getPool();
   const numericId = Number(topicIdentifier);
   if (!Number.isInteger(numericId) || numericId <= 0) {
@@ -1105,7 +1145,7 @@ async function reclassifyTopic(topicIdentifier, { classifier = classifierService
 
   const task = (async () => {
     const [topicRows] = await pool.query(
-      `SELECT * FROM topics WHERE id = ? OR eksi_topic_id = ? ORDER BY (eksi_topic_id = ?) DESC LIMIT 1`,
+      `SELECT * FROM topics WHERE id = ? OR eksi_topic_id = ? ORDER BY CASE WHEN eksi_topic_id = ? THEN 0 ELSE 1 END ASC LIMIT 1`,
       [numericId, numericId, numericId]
     );
 
@@ -1136,7 +1176,8 @@ async function reclassifyTopic(topicIdentifier, { classifier = classifierService
     }));
 
     const decisionsMap = await classifier.classifyEntries(topicRow.title, entriesPayload, {
-      strictExternal: true
+      strictExternal: true,
+      overrideApiKey
     });
 
     for (const row of entriesPayload) {
@@ -1170,7 +1211,7 @@ async function reclassifyTopic(topicIdentifier, { classifier = classifierService
     return {
       ok: true,
       reclassifiedCount: entriesPayload.length,
-      provider: classifier.getStatus().activeProvider,
+      provider: overrideApiKey ? 'gemini' : classifier.getStatus().activeProvider,
       topic: updatedTopic
     };
   })().finally(() => {
@@ -1232,9 +1273,218 @@ async function getEntryRevisions(entryIdParam) {
   };
 }
 
+/**
+ * `#174829102`, `174829102`, `https://eksisozluk.com/entry/174829102` veya `/entry/174829102`
+ * biçimlerindeki girdilerden geçerli Ekşi Sözlük entry ID'sini ayıklar.
+ */
+function parseEntryIdFromInput(rawInput) {
+  const text = String(rawInput || '').trim();
+  if (!text) return null;
+
+  const directMatch = text.match(/^#?(\d{1,12})$/);
+  if (directMatch) {
+    const id = Number(directMatch[1]);
+    return Number.isInteger(id) && id > 0 ? id : null;
+  }
+
+  const pathMatch = text.match(/\/entry\/(\d{1,12})(?:[/?#]|$)/i);
+  if (pathMatch) {
+    const id = Number(pathMatch[1]);
+    return Number.isInteger(id) && id > 0 ? id : null;
+  }
+
+  return null;
+}
+
+/**
+ * GET /api/entries/samples — Hızlı test için arşivdeki en nitelikli örnek entry numaralarını döner.
+ */
+async function getSampleEntries({ baseUrl = config.eksiBaseUrl, limit = 4 } = {}) {
+  const pool = getPool();
+  const sourceClause = buildSourceFilterSql('t', baseUrl);
+  const safeLimit = Math.max(1, Math.min(8, Number(limit) || 4));
+
+  const [rows] = await pool.query(
+    `SELECT e.entry_id, e.category, e.score, e.author, t.title AS topic_title, t.eksi_topic_id
+     FROM entries e
+     JOIN topics t ON t.id = e.topic_id
+     WHERE t.entry_count > 0${sourceClause}
+     ORDER BY e.score DESC, e.entry_id DESC
+     LIMIT ?`,
+    [safeLimit]
+  );
+
+  return rows.map((r) => ({
+    entryId: Number(r.entry_id),
+    category: r.category,
+    score: Number(r.score),
+    author: r.author,
+    topicTitle: r.topic_title,
+    eksiTopicId: Number(r.eksi_topic_id)
+  }));
+}
+
+/**
+ * GET /api/entries/lookup?q=#123456 | https://eksisozluk.com/entry/123456
+ * 1) Önce Mert Sözlük veritabanında arar (<20 ms).
+ * 2) Bulunamazsa tek seferlik doğrudan okuma dener; Cloudflare engellerse eklenti köprüsü
+ *    linkini (eksiEntryUrl) ve arşivden tıklanabilir örnek entry numaralarını döner.
+ */
+async function lookupEntryByQuery(
+  rawQuery,
+  { baseUrl = config.eksiBaseUrl, classifier = classifierService, overrideApiKey = '' } = {}
+) {
+  const startedAt = Date.now();
+  const entryId = parseEntryIdFromInput(rawQuery);
+  if (!entryId) {
+    const err = new Error(
+      'Geçerli bir entry numarası (#174829102) veya Ekşi Sözlük entry linki (/entry/174829102) girin.'
+    );
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const pool = getPool();
+  const [cachedRows] = await pool.query(
+    `SELECT e.*, t.eksi_topic_id AS _eksi_topic_id, t.slug AS _topic_slug,
+            t.title AS _topic_title, t.channel AS _topic_channel,
+            t.source_url AS _topic_source_url, t.entry_count AS _topic_entry_count,
+            t.info_ratio AS _topic_info_ratio, t.humor_ratio AS _topic_humor_ratio,
+            t.irony_ratio AS _topic_irony_ratio, t.complaint_ratio AS _topic_complaint_ratio
+     FROM entries e
+     JOIN topics t ON t.id = e.topic_id
+     WHERE e.entry_id = ?
+     LIMIT 1`,
+    [entryId]
+  );
+
+  if (cachedRows[0]) {
+    const row = cachedRows[0];
+    const [revRows] = await pool.query(
+      `SELECT * FROM entry_revisions WHERE entry_id = ? ORDER BY revision_no DESC, id DESC`,
+      [entryId]
+    );
+    const topic = formatTopicRow({
+      id: row.topic_id,
+      eksi_topic_id: row._eksi_topic_id,
+      slug: row._topic_slug,
+      title: row._topic_title,
+      channel: row._topic_channel,
+      source_url: row._topic_source_url,
+      entry_count: row._topic_entry_count,
+      info_ratio: row._topic_info_ratio,
+      humor_ratio: row._topic_humor_ratio,
+      irony_ratio: row._topic_irony_ratio,
+      complaint_ratio: row._topic_complaint_ratio
+    });
+
+    return {
+      ok: true,
+      found: true,
+      source: 'cache',
+      latencyMs: Date.now() - startedAt,
+      entry: formatEntryRow(row),
+      topic,
+      revisions: revRows.map((r) => ({
+        revisionNo: Number(r.revision_no),
+        previousContent: r.previous_content,
+        previousCategory: r.previous_category,
+        previousScore: Number(r.previous_score),
+        changeRatio: Number(r.change_ratio),
+        reclassified: Boolean(r.reclassified),
+        archivedAt: r.archived_at
+      }))
+    };
+  }
+
+  const cleanBase = String(baseUrl || config.eksiBaseUrl).replace(/\/+$/, '');
+  const eksiEntryUrl = `${cleanBase}/entry/${entryId}`;
+
+  // Veritabanında yoksa tek seferlik hafif doğrudan okuma dene (mock-eksi'de veya Cloudflare açıksa hemen süzülür)
+  try {
+    const res = await fetch(eksiEntryUrl, {
+      signal: AbortSignal.timeout(4500),
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (compatible; MertSozluk/1.0)',
+        Accept: 'text/html,application/xhtml+xml'
+      }
+    });
+
+    if (res.ok) {
+      const html = await res.text();
+      const parsed = parseTopicHtml(html, eksiEntryUrl, cleanBase);
+      const targetEntry = parsed.entries.find((e) => e.entryId === entryId) || parsed.entries[0];
+      if (targetEntry) {
+        await upsertTopicAndClassifyEntries({
+          topic: parsed.topic,
+          entries: [targetEntry],
+          channel: 'gundem',
+          classifier,
+          overrideApiKey
+        });
+
+        const [freshRows] = await pool.query(
+          `SELECT e.*, t.eksi_topic_id AS _eksi_topic_id, t.slug AS _topic_slug,
+                  t.title AS _topic_title, t.channel AS _topic_channel,
+                  t.source_url AS _topic_source_url, t.entry_count AS _topic_entry_count,
+                  t.info_ratio AS _topic_info_ratio, t.humor_ratio AS _topic_humor_ratio,
+                  t.irony_ratio AS _topic_irony_ratio, t.complaint_ratio AS _topic_complaint_ratio
+           FROM entries e
+           JOIN topics t ON t.id = e.topic_id
+           WHERE e.entry_id = ?
+           LIMIT 1`,
+          [entryId]
+        );
+
+        if (freshRows[0]) {
+          const row = freshRows[0];
+          return {
+            ok: true,
+            found: true,
+            source: 'live',
+            latencyMs: Date.now() - startedAt,
+            entry: formatEntryRow(row),
+            topic: formatTopicRow({
+              id: row.topic_id,
+              eksi_topic_id: row._eksi_topic_id,
+              slug: row._topic_slug,
+              title: row._topic_title,
+              channel: row._topic_channel,
+              source_url: row._topic_source_url,
+              entry_count: row._topic_entry_count,
+              info_ratio: row._topic_info_ratio,
+              humor_ratio: row._topic_humor_ratio,
+              irony_ratio: row._topic_irony_ratio,
+              complaint_ratio: row._topic_complaint_ratio
+            }),
+            revisions: []
+          };
+        }
+      }
+    }
+  } catch {
+    // Cloudflare 403 / timeout -> eklenti köprüsü yolunu sun
+  }
+
+  const sampleEntries = await getSampleEntries({ baseUrl: cleanBase, limit: 4 });
+  return {
+    ok: true,
+    found: false,
+    entryId,
+    latencyMs: Date.now() - startedAt,
+    eksiEntryUrl,
+    needsExtensionBridge: true,
+    reason: 'cloudflare_or_not_archived',
+    message:
+      'Bu entry henüz Mert Sözlük arşivinde yok ve Ekşi Sözlük bot koruması (Cloudflare) doğrudan sunucu okumasını engelliyor. Eklentiniz kuruluysa aşağıdaki butonla Ekşi\'de açtığınız anda otomatik süzülüp buraya düşer.',
+    sampleEntries
+  };
+}
+
 module.exports = {
   formatTopicRow,
   formatEntryRow,
+  parseEntryIdFromInput,
   recalculateTopicRatios,
   upsertTopicAndClassifyEntries,
   syncChannel,
@@ -1243,6 +1493,8 @@ module.exports = {
   listTopics,
   getTopicEntries,
   getEntryRevisions,
+  getSampleEntries,
+  lookupEntryByQuery,
   searchTopics,
   lookupTopics,
   reclassifyTopic

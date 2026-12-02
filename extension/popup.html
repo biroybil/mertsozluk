@@ -2,13 +2,13 @@
 <html lang="tr">
 <head>
   <meta charset="utf-8" />
-  <title>Süzgeç AI</title>
+  <title>Mert Sözlük</title>
   <style>
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      width: 300px;
-      padding: 15px;
+      width: 325px;
+      padding: 14px;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background: #f8fafc;
       color: #1e293b;
@@ -17,7 +17,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      margin-bottom: 12px;
+      margin-bottom: 10px;
     }
     .brand {
       display: flex;
@@ -41,8 +41,8 @@
       background: #ffffff;
       border: 1px solid #e2e8f0;
       border-radius: 9px;
-      padding: 11px 12px;
-      margin-bottom: 10px;
+      padding: 10px 11px;
+      margin-bottom: 9px;
     }
     .row {
       display: flex;
@@ -51,14 +51,45 @@
       gap: 8px;
     }
     .label {
-      font-size: 13px;
-      font-weight: 600;
+      font-size: 12.5px;
+      font-weight: 700;
     }
     .sub {
       font-size: 11px;
       color: #64748b;
       margin-top: 4px;
       line-height: 1.4;
+    }
+    .input {
+      width: 100%;
+      margin-top: 6px;
+      padding: 6px 8px;
+      border: 1px solid #cbd5e1;
+      border-radius: 7px;
+      font-size: 11.5px;
+      color: #0f172a;
+      background: #f8fafc;
+    }
+    .btn-row {
+      display: flex;
+      gap: 6px;
+      margin-top: 7px;
+    }
+    .btn-mini {
+      flex: 1;
+      border: 1px solid #cbd5e1;
+      background: #f1f5f9;
+      color: #334155;
+      border-radius: 7px;
+      padding: 5px 8px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .btn-mini.primary {
+      background: #15803d;
+      border-color: #15803d;
+      color: #ffffff;
     }
     .status-dot {
       width: 9px;
@@ -74,7 +105,7 @@
       display: grid;
       grid-template-columns: 1fr 1fr;
       gap: 6px;
-      margin-top: 8px;
+      margin-top: 7px;
     }
     .mode-pill {
       border: 1px solid #cbd5e1;
@@ -103,19 +134,32 @@
       cursor: pointer;
     }
     .btn:hover { background: #166534; }
+    .hidden { display: none; }
+    .pill {
+      font-size: 10px;
+      font-weight: 700;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: #e2e8f0;
+      color: #334155;
+    }
+    .pill.active {
+      background: #15803d;
+      color: #fff;
+    }
   </style>
 </head>
 <body>
   <div class="head">
     <div class="brand">
-      <span class="mark">S</span>
-      <span>Süzgeç AI Köprüsü</span>
+      <span class="mark">M</span>
+      <span>Mert Sözlük Köprüsü</span>
     </div>
   </div>
 
   <div class="card">
     <label class="row" style="cursor:pointer;">
-      <span class="label">Pasif Besleme & Rozetler</span>
+      <span class="label">Pasif Besleme &amp; Rozetler</span>
       <input id="toggle-enabled" type="checkbox" checked />
     </label>
     <div class="sub">
@@ -124,7 +168,44 @@
   </div>
 
   <div class="card">
-    <div class="label">Hızlı Çalışma Modu</div>
+    <div class="label">Mert Sözlük Sunucu Adresi</div>
+    <input
+      id="api-url-input"
+      type="url"
+      class="input"
+      placeholder="https://mert-sozluk.onrender.com"
+      aria-label="Mert Sözlük Sunucu Adresi"
+    />
+    <div class="btn-row">
+      <button id="save-api-url-btn" type="button" class="btn-mini primary">Kaydet</button>
+      <button id="reset-local-url-btn" type="button" class="btn-mini">Lokal (:3000)</button>
+    </div>
+    <div id="api-url-msg" class="sub"></div>
+  </div>
+
+  <div class="card">
+    <div class="row">
+      <span class="label">Kendi Gemini API Anahtarın</span>
+      <span id="ext-byok-pill" class="pill">Sunucu API</span>
+    </div>
+    <input
+      id="ext-byok-input"
+      type="password"
+      class="input"
+      placeholder="Opsiyonel (AIzaSy... / AQ...)"
+      aria-label="Kendi Gemini API anahtarınız"
+    />
+    <div class="btn-row">
+      <button id="save-byok-btn" type="button" class="btn-mini primary">Anahtarı Kaydet</button>
+      <button id="clear-byok-btn" type="button" class="btn-mini">Temizle</button>
+    </div>
+    <div class="sub">
+      Yalnızca tarayıcınızda saklanır; sunucu kotasını tüketmeden kendi anahtarınızla sınıflandırır.
+    </div>
+  </div>
+
+  <div id="mode-card" class="card">
+    <div class="label">Yerel Geliştirme Modu</div>
     <div class="mode-group">
       <button id="popup-mode-mock" type="button" class="mode-pill">Mock Modu</button>
       <button id="popup-mode-real" type="button" class="mode-pill">Gerçek Mod</button>
@@ -141,7 +222,7 @@
   </div>
 
   <button id="open-reader-btn" type="button" class="btn">
-    Süzgeç AI Web Okuyucuyu Aç ↗
+    Mert Sözlük Web Okuyucuyu Aç ↗
   </button>
 
   <script src="./popup.js"></script>

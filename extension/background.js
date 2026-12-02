@@ -1,7 +1,7 @@
 /**
- * Süzgeç AI — Manifest V3 Service Worker Köprüsü (#9)
- * YALNIZCA yerel Süzgeç Backend API'sine (http://localhost:3000) istek iletir.
- * Mixed Content / Private Network Access (PNA) kısıtlarını tarayıcı standardına uygun çözer.
+ * Mert Sözlük (Süzgeç AI) — Manifest V3 Service Worker Köprüsü (#9)
+ * YALNIZCA Mert Sözlük Backend API'sine (yerel localhost:3000 veya canlı Render HTTPS sunucusu) istek iletir.
+ * Hedef kaynaklara (eksisozluk.com / localhost:4000) ASLA arka plan isteği göndermez.
  */
 'use strict';
 
@@ -10,11 +10,30 @@ const DEFAULT_API_BASE = 'http://localhost:3000';
 function isSafeLocalApiBase(baseUrl) {
   try {
     const parsed = new URL(baseUrl);
-    return (
+    const host = parsed.hostname.toLowerCase();
+
+    // Hedef Ekşi alan adlarına veya mock-eksi (:4000) sunucusuna ASLA bağlanılamaz
+    if (host === 'eksisozluk.com' || host.endsWith('.eksisozluk.com')) {
+      return false;
+    }
+    if (parsed.port === '4000') {
+      return false;
+    }
+
+    // Yerel geliştirme sunucusu
+    if (
       (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
-      (parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1') &&
-      (parsed.port === '3000' || parsed.port !== '4000')
-    );
+      (host === 'localhost' || host === '127.0.0.1')
+    ) {
+      return true;
+    }
+
+    // Canlı bulut Mert Sözlük sunucusu (yalnızca HTTPS)
+    if (parsed.protocol === 'https:' && host.includes('.')) {
+      return true;
+    }
+
+    return false;
   } catch {
     return false;
   }
@@ -22,31 +41,38 @@ function isSafeLocalApiBase(baseUrl) {
 
 async function getSettings() {
   if (typeof chrome === 'undefined' || !chrome.storage?.local) {
-    return { enabled: true, apiBaseUrl: DEFAULT_API_BASE };
+    return { enabled: true, apiBaseUrl: DEFAULT_API_BASE, userGeminiKey: '' };
   }
   const stored = await chrome.storage.local.get({
     enabled: true,
-    apiBaseUrl: DEFAULT_API_BASE
+    apiBaseUrl: DEFAULT_API_BASE,
+    userGeminiKey: ''
   });
   const safeBase = isSafeLocalApiBase(stored.apiBaseUrl)
     ? stored.apiBaseUrl.replace(/\/+$/, '')
     : DEFAULT_API_BASE;
   return {
     enabled: Boolean(stored.enabled),
-    apiBaseUrl: safeBase
+    apiBaseUrl: safeBase,
+    userGeminiKey: String(stored.userGeminiKey || '').trim()
   };
 }
 
 async function callSuzgecApi(apiBaseUrl, endpointPath, options = {}) {
   if (!isSafeLocalApiBase(apiBaseUrl)) {
-    throw new Error('Güvenlik kuralı: Yalnızca yerel Süzgeç API sunucusuna bağlanılabilir.');
+    throw new Error('Güvenlik kuralı: Yalnızca geçerli Mert Sözlük API sunucusuna bağlanılabilir.');
   }
+  const headers = {
+    'Content-Type': 'application/json',
+    ...(options.headers || {})
+  };
+  if (options.userGeminiKey) {
+    headers['X-User-Gemini-Key'] = options.userGeminiKey;
+  }
+
   const response = await fetch(`${apiBaseUrl}${endpointPath}`, {
     method: options.method || 'GET',
-    headers: {
-      'Content-Type': 'application/json',
-      ...(options.headers || {})
-    },
+    headers,
     body: options.body ? JSON.stringify(options.body) : undefined
   });
 
@@ -68,6 +94,7 @@ async function handleRuntimeMessage(message) {
         ok: true,
         enabled: settings.enabled,
         apiBaseUrl: settings.apiBaseUrl,
+        hasUserGeminiKey: Boolean(settings.userGeminiKey),
         connected: true,
         apiStatus
       };
@@ -76,6 +103,7 @@ async function handleRuntimeMessage(message) {
         ok: true,
         enabled: settings.enabled,
         apiBaseUrl: settings.apiBaseUrl,
+        hasUserGeminiKey: Boolean(settings.userGeminiKey),
         connected: false,
         error: err.message
       };
@@ -88,6 +116,32 @@ async function handleRuntimeMessage(message) {
       await chrome.storage.local.set({ enabled: nextEnabled });
     }
     return { ok: true, enabled: nextEnabled };
+  }
+
+  if (type === 'SUZGEC_SAVE_SETTINGS') {
+    const patch = {};
+    if (typeof message.apiBaseUrl === 'string' && message.apiBaseUrl.trim()) {
+      const cleaned = message.apiBaseUrl.trim().replace(/\/+$/, '');
+      if (!isSafeLocalApiBase(cleaned)) {
+        return {
+          ok: false,
+          error: 'Geçersiz sunucu adresi. http://localhost:3000 veya https://... (Render) girin.'
+        };
+      }
+      patch.apiBaseUrl = cleaned;
+    }
+    if (typeof message.userGeminiKey === 'string') {
+      patch.userGeminiKey = message.userGeminiKey.trim();
+    }
+    if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+      await chrome.storage.local.set(patch);
+    }
+    const refreshed = await getSettings();
+    return {
+      ok: true,
+      apiBaseUrl: refreshed.apiBaseUrl,
+      hasUserGeminiKey: Boolean(refreshed.userGeminiKey)
+    };
   }
 
   if (type === 'SUZGEC_SWITCH_PRESET') {
@@ -106,7 +160,8 @@ async function handleRuntimeMessage(message) {
   if (type === 'SUZGEC_INGEST') {
     const result = await callSuzgecApi(settings.apiBaseUrl, '/api/ingest', {
       method: 'POST',
-      body: message.payload
+      body: message.payload,
+      userGeminiKey: settings.userGeminiKey
     });
     return { ok: true, data: result };
   }
@@ -114,7 +169,8 @@ async function handleRuntimeMessage(message) {
   if (type === 'SUZGEC_INGEST_BATCH') {
     const result = await callSuzgecApi(settings.apiBaseUrl, '/api/ingest-batch', {
       method: 'POST',
-      body: message.payload
+      body: message.payload,
+      userGeminiKey: settings.userGeminiKey
     });
     return { ok: true, data: result };
   }

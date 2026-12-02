@@ -583,7 +583,11 @@ class ClassifierService {
     };
   }
 
-  async classifyEntries(topicTitle, entries, { strictExternal = false } = {}) {
+  async classifyEntries(
+    topicTitle,
+    entries,
+    { strictExternal = false, overrideApiKey = '', overrideModel = '' } = {}
+  ) {
     if (!Array.isArray(entries) || entries.length === 0) {
       return new Map();
     }
@@ -592,6 +596,33 @@ class ClassifierService {
     const boundedEntries = entries.slice(0, this.safety.maxEntriesPerClassifyCall);
     this.stats.batchCalls += 1;
     this.stats.entriesClassified += boundedEntries.length;
+
+    // BYOK (Bring Your Own Key): Kullanıcı kendi Gemini API anahtarını gönderdiyse
+    // sunucu kotasını veya global ayarları etkilemeden yalnızca bu istek için geçici adaptör kullanılır.
+    const cleanOverrideKey = String(overrideApiKey || '').trim();
+    if (cleanOverrideKey) {
+      const targetModel = String(overrideModel || this.configuredModel || 'gemini-3.5-flash-lite').trim();
+      const userScopedAdapter = new GeminiClassifierAdapter({
+        apiKey: cleanOverrideKey,
+        model: targetModel,
+        fallbackAdapter: this.mockAdapter
+      });
+      try {
+        return await userScopedAdapter.classifyBatch(topicTitle, boundedEntries, {
+          onExternalHttpCall: () => {
+            this.stats.externalHttpCalls += 1;
+          }
+        });
+      } catch (err) {
+        if (strictExternal) {
+          throw err;
+        }
+        console.warn(
+          `[mert-sozluk-byok] Kullanıcı API anahtarı çağrısı başarısız, yerel yedek kullanıldı (${err.httpStatus || err.code || 'hata'}).`
+        );
+        return this.mockAdapter.classifyBatch(topicTitle, boundedEntries);
+      }
+    }
 
     if (this.adapter.name === 'mock') {
       return this.mockAdapter.classifyBatch(topicTitle, boundedEntries);
@@ -618,8 +649,8 @@ class ClassifierService {
     }
   }
 
-  async testGeminiConnection({ apiKey, model } = {}) {
-    const keyToUse = String(apiKey || config.classifier.geminiApiKey || '').trim();
+  async testGeminiConnection({ apiKey, model, isUserScoped = false } = {}) {
+    const keyToUse = String(apiKey || (!isUserScoped ? config.classifier.geminiApiKey : '') || '').trim();
     if (!keyToUse) {
       const err = new Error('Test için geçerli bir GEMINI_API_KEY girilmelidir.');
       err.statusCode = 400;
@@ -641,8 +672,12 @@ class ClassifierService {
 
     const startedAt = Date.now();
     const map = await probeAdapter.classifyChunk(sampleTitle, [sampleEntry], {
-      strict: false,
-      onExternalHttpCall: () => this.checkAndConsumeExternalQuota()
+      strict: true,
+      onExternalHttpCall: () => {
+        if (!isUserScoped) {
+          this.checkAndConsumeExternalQuota();
+        }
+      }
     });
     const latencyMs = Date.now() - startedAt;
     const sampleDecision = map.get(1);

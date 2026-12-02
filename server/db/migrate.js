@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const mysql = require('mysql2/promise');
+const { Client: PgClient } = require('pg');
 const config = require('../config');
 const { computeContentHash } = require('../services/revisionUtils');
 
@@ -8,11 +9,97 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function splitSqlStatements(rawSql) {
+  return rawSql
+    .replace(/^\s*--.*$/gm, '')
+    .split(/;\s*(?:\r?\n|$)/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+async function runPostgresMigrations({ silent = false, maxRetries = 6, retryDelayMs = 2000 } = {}) {
+  const schemaPath = path.join(__dirname, 'schema.pg.sql');
+  const rawSql = fs.readFileSync(schemaPath, 'utf8');
+  const statements = splitSqlStatements(rawSql);
+
+  let lastError = null;
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    const client = new PgClient({
+      connectionString: config.db.databaseUrl,
+      ssl: config.db.ssl ? { rejectUnauthorized: false } : false,
+      connectionTimeoutMillis: 10000
+    });
+
+    try {
+      await client.connect();
+      for (const stmt of statements) {
+        await client.query(stmt);
+      }
+
+      // Mevcut tablolarda eksik sürümleme sütunlarını idempotent ekle
+      const colRes = await client.query(
+        `SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'entries'`
+      );
+      const existingCols = new Set(colRes.rows.map((r) => r.column_name));
+
+      if (!existingCols.has('content_hash')) {
+        await client.query(`ALTER TABLE entries ADD COLUMN content_hash CHAR(64) NOT NULL DEFAULT ''`);
+      }
+      if (!existingCols.has('revision_count')) {
+        await client.query(`ALTER TABLE entries ADD COLUMN revision_count INTEGER NOT NULL DEFAULT 0`);
+      }
+      if (!existingCols.has('updated_at')) {
+        await client.query(`ALTER TABLE entries ADD COLUMN updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`);
+      }
+
+      // Boş content_hash değerlerini SHA-256 ile tamamla
+      const unhashed = await client.query(
+        `SELECT id, content FROM entries WHERE TRIM(content_hash) = '' LIMIT 2000`
+      );
+      for (const row of unhashed.rows) {
+        const hash = computeContentHash(row.content);
+        if (hash) {
+          await client.query(`UPDATE entries SET content_hash = $1 WHERE id = $2`, [hash, row.id]);
+        }
+      }
+
+      if (!silent) {
+        console.log(
+          `[migrate] Supabase / PostgreSQL şeması doğrulandı (${statements.length} DDL ifadesi).`
+        );
+      }
+
+      return { database: 'supabase-postgres', dialect: 'postgres', tablesApplied: statements.length };
+    } catch (err) {
+      lastError = err;
+      const transient =
+        err.code === 'ECONNREFUSED' ||
+        err.code === 'ETIMEDOUT' ||
+        err.code === '57P03' ||
+        /timeout/i.test(err.message || '');
+      if (!transient || attempt === maxRetries) {
+        throw err;
+      }
+      if (!silent) {
+        console.log(`[migrate] Supabase PostgreSQL bekleniyor (${attempt}/${maxRetries})...`);
+      }
+      await sleep(retryDelayMs);
+    } finally {
+      await client.end().catch(() => {});
+    }
+  }
+
+  throw lastError;
+}
+
 /**
- * Veritabanını (utf8mb4_turkish_ci) ve schema.sql tablolarını idempotent olarak oluşturur.
- * Konteyner ilk kez ayağa kalkıyorsa hazır olana kadar kısa yeniden deneme (retry) uygular.
+ * Veritabanını (Supabase PostgreSQL veya yerel MySQL utf8mb4_turkish_ci) ve şema tablolarını idempotent oluşturur.
  */
 async function runMigrations({ silent = false, maxRetries = 12, retryDelayMs = 2000 } = {}) {
+  if (config.db.dialect === 'postgres') {
+    return runPostgresMigrations({ silent, maxRetries: Math.min(maxRetries, 6), retryDelayMs });
+  }
+
   const schemaPath = path.join(__dirname, 'schema.sql');
   const rawSql = fs.readFileSync(schemaPath, 'utf8');
 
@@ -25,8 +112,6 @@ async function runMigrations({ silent = false, maxRetries = 12, retryDelayMs = 2
   for (let attempt = 1; attempt <= maxRetries; attempt++) {
     let conn = null;
     try {
-      // 1) Önce veritabanı seçmeden bağlanıp CREATE DATABASE dene;
-      //    kullanıcının global CREATE yetkisi yoksa doğrudan hedef veritabanına bağlan.
       try {
         conn = await mysql.createConnection({
           host: config.db.host,
@@ -49,7 +134,6 @@ async function runMigrations({ silent = false, maxRetries = 12, retryDelayMs = 2
           dbInitErr.code === 'ER_DBACCESS_DENIED_ERROR' ||
           dbInitErr.code === 'ER_SPECIFIC_ACCESS_DENIED_ERROR'
         ) {
-          // Test veritabanı (örn. suzgec_ai_test) ilk kez oluşturuluyorsa root ile oluşturup uygulama kullanıcısına yetki ver
           if (config.db.rootPassword) {
             let rootConn = null;
             try {
@@ -91,17 +175,12 @@ async function runMigrations({ silent = false, maxRetries = 12, retryDelayMs = 2
       await conn.query(`ALTER DATABASE \`${dbName}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_turkish_ci`).catch(() => {});
       await conn.query(`SET NAMES utf8mb4 COLLATE utf8mb4_turkish_ci`);
 
-      const statements = rawSql
-        .replace(/^\s*--.*$/gm, '')
-        .split(/;\s*(?:\r?\n|$)/)
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const statements = splitSqlStatements(rawSql);
 
       for (const stmt of statements) {
         await conn.query(stmt);
       }
 
-      // Mevcut veritabanlarında eksik olabilecek sürümleme sütunlarını kesintisiz (idempotent) ekle
       const [colRows] = await conn.query(
         `SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = 'entries'`,
         [dbName]
@@ -122,7 +201,6 @@ async function runMigrations({ silent = false, maxRetries = 12, retryDelayMs = 2
         );
       }
 
-      // Önceden eklenmiş ama content_hash değeri boş olan kayıtları Node.js SHA-256 standardıyla doldur
       const [unhashedRows] = await conn.query(
         `SELECT id, content FROM entries WHERE content_hash = '' LIMIT 2000`
       );
@@ -137,7 +215,7 @@ async function runMigrations({ silent = false, maxRetries = 12, retryDelayMs = 2
         console.log(`[migrate] '${dbName}' şeması başarıyla doğrulandı (${statements.length} tablo, utf8mb4_turkish_ci).`);
       }
 
-      return { database: dbName, tablesApplied: statements.length };
+      return { database: dbName, dialect: 'mysql', tablesApplied: statements.length };
     } catch (err) {
       lastError = err;
       const transient =
@@ -171,4 +249,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { runMigrations };
+module.exports = { runMigrations, splitSqlStatements };

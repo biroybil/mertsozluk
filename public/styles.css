@@ -1123,3 +1123,144 @@ body {
   white-space: nowrap;
 }
 
+/* Mert Sözlük: Entry No / Link Sorgulama & BYOK (Kendi Gemini API Anahtarım) */
+.modal-card-wide {
+  max-width: 640px;
+}
+
+.modal-divider {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 16px 0;
+}
+
+.byok-box {
+  background: #f0fdf4;
+  border: 1px solid #bbf7d0;
+  border-radius: 10px;
+  padding: 13px 14px;
+}
+
+.byok-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.88rem;
+}
+
+.byok-pill {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.byok-pill.active {
+  background: #15803d;
+  color: #ffffff;
+}
+
+.byok-input-row {
+  margin-top: 6px;
+}
+
+.byok-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+  flex-wrap: wrap;
+}
+
+.entry-lookup-form {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.entry-lookup-form .field-input {
+  flex: 1;
+}
+
+.lookup-samples {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.sample-entry-chip {
+  border: 1px solid var(--border);
+  background: var(--surface-muted, #f8fafc);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 0.76rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sample-entry-chip:hover {
+  border-color: var(--brand);
+  color: var(--brand);
+  background: var(--brand-soft);
+}
+
+.lookup-result {
+  margin-top: 14px;
+}
+
+.lookup-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+
+.lookup-meta-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+
+.lookup-topic-link {
+  font-size: 0.92rem;
+  font-weight: 700;
+  color: var(--brand);
+  background: none;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  text-align: left;
+  margin-bottom: 8px;
+  display: inline-block;
+}
+
+.lookup-topic-link:hover {
+  text-decoration: underline;
+}
+
+.lookup-bridge-box {
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: 10px;
+  padding: 14px 16px;
+  font-size: 0.86rem;
+  color: #78350f;
+}
+
+.lookup-bridge-box p {
+  margin: 0 0 10px;
+  line-height: 1.5;
+}
+
+

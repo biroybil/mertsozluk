@@ -6,6 +6,10 @@ const isTestEnv =
   process.execArgv.some((arg) => arg === '--test' || arg.startsWith('--test-')) ||
   process.argv.some((arg) => arg === '--test' || arg.endsWith('.test.js'));
 
+const isProduction =
+  !isTestEnv &&
+  (process.env.NODE_ENV === 'production' || Boolean(process.env.RENDER) || Boolean(process.env.VERCEL));
+
 const CHANNELS = [
   { slug: 'gundem', name: 'Gündem' },
   { slug: 'teknoloji', name: 'Teknoloji' },
@@ -29,16 +33,30 @@ const mockPort = Number(process.env.MOCK_EKSI_PORT || 4000);
 const defaultMockEksiUrl = `http://localhost:${mockPort}`;
 const defaultRealEksiUrl = (process.env.REAL_EKSI_BASE_URL || 'https://eksisozluk.com').replace(/\/+$/, '');
 
+// Otomatik testler her zaman yerel MySQL test veritabanında (suzgec_ai_test) koşar;
+// üretimde veya DATABASE_URL=postgresql://... verildiğinde Supabase (PostgreSQL) aktif olur.
+const rawDatabaseUrl = isTestEnv ? '' : (process.env.DATABASE_URL || '').trim();
+const dbDialect = /^postgres(ql)?:\/\//i.test(rawDatabaseUrl) ? 'postgres' : 'mysql';
+
 const config = {
+  appName: 'Mert Sözlük',
   isTestEnv,
+  isProduction,
+  adminToken: isTestEnv ? '' : (process.env.ADMIN_TOKEN || '').trim(),
   port: Number(process.env.PORT || 3000),
   mockEksiPort: mockPort,
   mockEksiBaseUrl: defaultMockEksiUrl,
   realEksiBaseUrl: defaultRealEksiUrl,
   eksiBaseUrl: isTestEnv
     ? defaultMockEksiUrl
-    : (process.env.EKSI_BASE_URL || defaultMockEksiUrl).replace(/\/+$/, ''),
+    : (process.env.EKSI_BASE_URL || (isProduction ? defaultRealEksiUrl : defaultMockEksiUrl)).replace(
+        /\/+$/,
+        ''
+      ),
   db: {
+    dialect: dbDialect,
+    databaseUrl: rawDatabaseUrl,
+    ssl: process.env.DB_SSL !== 'false',
     host: process.env.DB_HOST || '127.0.0.1',
     port: Number(process.env.DB_PORT || 3306),
     user: process.env.DB_USER || 'suzgec',
@@ -61,14 +79,17 @@ const config = {
     jevApiUrl: (process.env.JEV_API_URL || 'https://api.jev.ai/v1/classify').trim()
   },
   safety: {
-    maxAiCallsPerMinute: Math.max(1, Number(process.env.MAX_AI_CALLS_PER_MINUTE || 10)),
+    maxAiCallsPerMinute: Math.max(1, Number(process.env.MAX_AI_CALLS_PER_MINUTE || 12)),
     maxEntriesPerClassifyCall: Math.max(5, Number(process.env.MAX_ENTRIES_PER_CLASSIFY_CALL || 30)),
     aiTimeoutMs: Math.max(3000, Number(process.env.AI_TIMEOUT_MS || 15000)),
     cooldownOn429Ms: 60000,
     maxIngestEntries: 25,
     maxLookupTopicIds: 100,
     maxTopicsPerSync: 10,
-    maxEntriesPerTopicSync: 20
+    maxEntriesPerTopicSync: 20,
+    rateLimitWindowMs: 60000,
+    maxIngestRequestsPerIpPerMin: Math.max(5, Number(process.env.MAX_INGEST_PER_IP_PER_MIN || 30)),
+    maxEntryLookupPerIpPerMin: Math.max(5, Number(process.env.MAX_LOOKUP_PER_IP_PER_MIN || 20))
   },
   highDensityThreshold: 0.50,
   channels: CHANNELS

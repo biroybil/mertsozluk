@@ -22,8 +22,8 @@ async function startServer(options = {}) {
 
   await runMigrations();
 
-  // #3 Soğuk Başlangıç: YALNIZCA veritabanı tamamen boşsa VE yerel loopback sunucu açıksa yerel sınıflandırıcıyla ilk havuzu doldurur (Gerçek AI kotasını asla tüketmez!)
-  if (autoSeedIfEmpty && isLoopbackHost(seedBaseUrl)) {
+  // #3 Soğuk Başlangıç: YALNIZCA geliştirme ortamında, veritabanı tamamen boşsa VE yerel loopback sunucu açıksa yerel sınıflandırıcıyla ilk havuzu doldurur
+  if (!config.isProduction && autoSeedIfEmpty && isLoopbackHost(seedBaseUrl)) {
     try {
       const pool = getPool();
       const [rows] = await pool.query(`SELECT COUNT(*) AS cnt FROM topics`);
@@ -32,16 +32,16 @@ async function startServer(options = {}) {
           signal: AbortSignal.timeout(3000)
         }).catch(() => null);
         if (probe && probe.ok) {
-          console.log('[suzgec] Veritabanı boş, soğuk başlangıç için 9 kanal yerel motorla hazırlanıyor...');
+          console.log('[mert-sozluk] Veritabanı boş, soğuk başlangıç için 9 kanal yerel motorla hazırlanıyor...');
           const seedMockClassifier = new ClassifierService({ requestedProvider: 'mock' });
           for (const ch of config.channels) {
             await syncChannel(ch.slug, { baseUrl: seedBaseUrl, classifier: seedMockClassifier });
           }
-          console.log('[suzgec] Soğuk başlangıç havuzu tamamlandı.');
+          console.log('[mert-sozluk] Soğuk başlangıç havuzu tamamlandı.');
         }
       }
     } catch (seedErr) {
-      console.warn('[suzgec] Otomatik soğuk başlangıç atlandı:', seedErr.message);
+      console.warn('[mert-sozluk] Otomatik soğuk başlangıç atlandı:', seedErr.message);
     }
   }
 
@@ -50,7 +50,9 @@ async function startServer(options = {}) {
   return new Promise((resolve, reject) => {
     const server = app.listen(port, () => {
       const actualPort = server.address().port;
-      console.log(`[suzgec] Backend API ve Web Sunucusu çalışıyor: http://localhost:${actualPort}`);
+      console.log(
+        `[mert-sozluk] Sunucu çalışıyor: http://localhost:${actualPort} (db=${config.db.dialect}, env=${config.isProduction ? 'production' : 'development'})`
+      );
       resolve({ app, server, port: actualPort });
     });
     server.on('error', reject);

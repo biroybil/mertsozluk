@@ -31,11 +31,50 @@
     runtime: null
   };
 
+  const USER_GEMINI_KEY_STORAGE = 'mert_sozluk_user_gemini_key';
+
+  function getUserGeminiKey() {
+    try {
+      return (window.localStorage && window.localStorage.getItem(USER_GEMINI_KEY_STORAGE)) || '';
+    } catch {
+      return '';
+    }
+  }
+
+  function setUserGeminiKey(keyVal) {
+    const clean = String(keyVal || '').trim();
+    try {
+      if (!window.localStorage) return;
+      if (clean) {
+        window.localStorage.setItem(USER_GEMINI_KEY_STORAGE, clean);
+      } else {
+        window.localStorage.removeItem(USER_GEMINI_KEY_STORAGE);
+      }
+    } catch {
+      // ignore storage errors in private mode
+    }
+  }
+
+  function buildUserKeyHeaders(extraHeaders = {}) {
+    const headers = { ...extraHeaders };
+    const userKey = getUserGeminiKey();
+    if (userKey) {
+      headers['X-User-Gemini-Key'] = userKey;
+    }
+    return headers;
+  }
+
+  function looksLikeEntryQuery(rawInput) {
+    const s = String(rawInput || '').trim();
+    return /^#\d{1,12}$/.test(s) || /\/entry\/\d{1,12}(?:[/?#]|$)/i.test(s);
+  }
+
   let eksiPopup = null;
   let popupOpenedAt = 0;
   let dropdownTimer = null;
   let dropdownAbortCtrl = null;
   let lastDropdownQuery = '';
+  let pendingEntryLookupQuery = '';
 
   // DOM Referansları
   const el = {
@@ -44,6 +83,8 @@
     searchForm: document.getElementById('search-form'),
     searchInput: document.getElementById('search-input'),
     searchDropdown: document.getElementById('search-dropdown'),
+    openEntryLookupBtn: document.getElementById('open-entry-lookup-btn'),
+    presetSwitchGroup: document.getElementById('preset-switch-group'),
     presetMockBtn: document.getElementById('preset-mock-btn'),
     presetRealBtn: document.getElementById('preset-real-btn'),
     classifierBadge: document.getElementById('classifier-badge'),
@@ -83,8 +124,24 @@
     readerStatsBar: document.getElementById('reader-stats-bar'),
     readerEntriesList: document.getElementById('reader-entries-list'),
 
+    entryLookupModal: document.getElementById('entry-lookup-modal'),
+    closeEntryLookupBtn: document.getElementById('close-entry-lookup-btn'),
+    entryLookupForm: document.getElementById('entry-lookup-form'),
+    entryLookupInput: document.getElementById('entry-lookup-input'),
+    entryLookupSubmitBtn: document.getElementById('entry-lookup-submit-btn'),
+    entryLookupSamples: document.getElementById('entry-lookup-samples'),
+    entryLookupResult: document.getElementById('entry-lookup-result'),
+
     runtimeModal: document.getElementById('runtime-modal'),
+    runtimeModalSub: document.getElementById('runtime-modal-sub'),
     closeRuntimeModalBtn: document.getElementById('close-runtime-modal-btn'),
+    byokGeminiKey: document.getElementById('byok-gemini-key'),
+    byokStatusPill: document.getElementById('byok-status-pill'),
+    byokTestBtn: document.getElementById('byok-test-btn'),
+    byokSaveBtn: document.getElementById('byok-save-btn'),
+    byokClearBtn: document.getElementById('byok-clear-btn'),
+    serverRuntimeSection: document.getElementById('server-runtime-section'),
+    serverRuntimeFooter: document.getElementById('server-runtime-footer'),
     rtClassifierSelect: document.getElementById('rt-classifier-select'),
     rtGeminiModel: document.getElementById('rt-gemini-model'),
     rtGeminiKey: document.getElementById('rt-gemini-key'),
@@ -223,13 +280,28 @@
     el.searchDropdown.innerHTML = '';
   }
 
+  function syncByokBadgeUI() {
+    const hasUserKey = Boolean(getUserGeminiKey());
+    if (el.byokStatusPill) {
+      el.byokStatusPill.textContent = hasUserKey ? 'Kendi Anahtarın Aktif' : "Sunucu API'si Aktif";
+      el.byokStatusPill.classList.toggle('active', hasUserKey);
+    }
+  }
+
   // ==================== DURUM, MOD ANAHTARI VE KANALLAR ====================
   function applyStatusToHeader(data) {
     state.eksiBaseUrl = data.eksiBaseUrl || state.eksiBaseUrl;
-    const activeProv = data.classifier?.activeProvider || 'mock';
+    const hasUserKey = Boolean(getUserGeminiKey());
+    const activeProv = hasUserKey ? 'gemini' : data.classifier?.activeProvider || 'mock';
     const label = PROVIDER_LABELS[activeProv] || activeProv.toUpperCase();
     el.classifierBadge.setAttribute('data-provider', activeProv);
-    el.classifierBadgeText.textContent = `Karar Motoru: ${label}`;
+    el.classifierBadgeText.textContent = hasUserKey
+      ? 'Karar Motoru: Gemini (BYOK)'
+      : `Karar Motoru: ${label}`;
+
+    if (el.presetSwitchGroup) {
+      el.presetSwitchGroup.classList.toggle('hidden', Boolean(data.isProduction));
+    }
 
     const preset = data.preset || (activeProv === 'mock' ? 'mock' : 'real');
     if (el.presetMockBtn && el.presetRealBtn) {
@@ -244,6 +316,7 @@
         ? 'Kanalı Yenile'
         : "Ekşi'de Kanalı Aç & Besle ↗";
     }
+    syncByokBadgeUI();
   }
 
   async function loadStatusAndChannels() {
@@ -335,7 +408,7 @@
         el.feedList.innerHTML = `
           <div class="empty-state">
             <p style="margin-top:0;margin-bottom:10px;">
-              <strong>Gerçek Ekşi Modu aktif:</strong> Sahte (mock) veriler gizlendi. Cloudflare bot koruması ve sıfır arka plan kazıma kuralı gereği sunucu doğrudan <code>eksisozluk.com</code>'u taramaz; veriler tarayıcınızdaki <strong>Süzgeç AI Eklentisi</strong> üzerinden pasif olarak beslenir.
+              <strong>Gerçek Ekşi Modu aktif:</strong> Sahte (mock) veriler gizlendi. Cloudflare bot koruması ve sıfır arka plan kazıma kuralı gereği sunucu doğrudan <code>eksisozluk.com</code>'u taramaz; veriler tarayıcınızdaki <strong>Mert Sözlük Eklentisi</strong> üzerinden pasif olarak beslenir.
             </p>
             <button type="button" id="empty-open-eksi-channel-btn" class="btn-secondary">
               #${escapeHtml(chObj.name.toLowerCase())} Kanalını Ekşi'de Aç &amp; Otomatik Besle ↗
@@ -596,7 +669,13 @@
   el.searchForm.addEventListener('submit', (ev) => {
     ev.preventDefault();
     clearTimeout(dropdownTimer);
-    runFullSearch(el.searchInput.value);
+    const val = el.searchInput.value.trim();
+    if (looksLikeEntryQuery(val)) {
+      hideDropdown();
+      openEntryLookupModal(val);
+      return;
+    }
+    runFullSearch(val);
   });
 
   document.addEventListener('click', (ev) => {
@@ -880,7 +959,183 @@
     refreshReaderEntries();
   });
 
-  // ==================== CANLI GERÇEK <-> MOCK GEÇİŞİ & GEMINI AYARLARI ====================
+  // ==================== ENTRY NO / LİNK İLE SYSTEM-1 KARAR SORGULAMA ====================
+  function renderEntrySamples(samples) {
+    if (!el.entryLookupSamples) return;
+    if (!Array.isArray(samples) || samples.length === 0) {
+      el.entryLookupSamples.classList.add('hidden');
+      el.entryLookupSamples.innerHTML = '';
+      return;
+    }
+    el.entryLookupSamples.innerHTML = '<span>Arşivden hızlı dene:</span>';
+    samples.forEach((item) => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'sample-entry-chip';
+      chip.textContent = `#${item.entryId} (${CATEGORY_LABELS[item.category] || item.category} ${item.score}/10)`;
+      chip.title = item.topicTitle || '';
+      chip.addEventListener('click', () => {
+        el.entryLookupInput.value = `#${item.entryId}`;
+        runEntryLookup(`#${item.entryId}`);
+      });
+      el.entryLookupSamples.appendChild(chip);
+    });
+    el.entryLookupSamples.classList.remove('hidden');
+  }
+
+  async function loadEntrySamples() {
+    try {
+      const res = await fetch('/api/entries/samples?limit=4');
+      if (!res.ok) return;
+      const data = await res.json();
+      renderEntrySamples(data.samples || []);
+    } catch {
+      // ignore
+    }
+  }
+
+  async function runEntryLookup(rawQuery) {
+    if (!el.entryLookupResult) return;
+    const query = String(rawQuery || el.entryLookupInput?.value || '').trim();
+    if (!query) return;
+
+    el.entryLookupResult.classList.remove('hidden');
+    el.entryLookupResult.innerHTML = '<div class="rev-loading">System-1 karar kaydı sorgulanıyor...</div>';
+
+    try {
+      const res = await fetch(`/api/entries/lookup?q=${encodeURIComponent(query)}`, {
+        headers: buildUserKeyHeaders()
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        el.entryLookupResult.innerHTML = `<div class="rt-feedback err">${escapeHtml(data.error || 'Sorgulama başarısız oldu.')}</div>`;
+        return;
+      }
+
+      if (data.found && data.entry) {
+        pendingEntryLookupQuery = '';
+        const entry = data.entry;
+        const topic = data.topic;
+        const p = entry.probabilities;
+        const catLabel = CATEGORY_LABELS[entry.category] || entry.category;
+        const sourceBadge =
+          data.source === 'cache'
+            ? `Önbellek (${data.latencyMs} ms)`
+            : `Canlı System-1 (${data.latencyMs} ms)`;
+        const passesFilter = entry.category === 'bilgi' || (topic && topic.isHighDensity);
+
+        el.entryLookupResult.innerHTML = `
+          <div class="lookup-card">
+            <div class="lookup-meta-row">
+              <div class="entry-head-left">
+                <span class="cat-badge ${escapeHtml(entry.category)}">${escapeHtml(catLabel)}</span>
+                <span class="score-pill">Katkı Puanı: ${entry.score}/10</span>
+                <span class="score-pill">${escapeHtml(sourceBadge)}</span>
+              </div>
+              <span class="score-pill">${passesFilter ? 'Geliştirici / Okuyucuda Gösterilir' : 'Goygoy / Süzülür'}</span>
+            </div>
+            ${
+              topic
+                ? `<button type="button" id="lookup-open-topic-btn" class="lookup-topic-link">${escapeHtml(topic.title)} (Bilgi %${pct(topic.infoRatio)}) →</button>`
+                : ''
+            }
+            <div class="entry-content">${escapeHtml(entry.content)}</div>
+            <div class="entry-probs" style="margin-top:10px;">
+              ${renderStackedBar(p)}
+              <div class="entry-probs-legend">
+                <span>Bilgi %${pct(p.bilgi)}</span>
+                <span>Mizah %${pct(p.mizah)}</span>
+                <span>İroni %${pct(p.ironi)}</span>
+                <span>Yakınma %${pct(p.yakinma)}</span>
+              </div>
+            </div>
+            <div class="entry-author-meta" style="margin-top:10px;">
+              <span class="entry-author-name">@${escapeHtml(entry.author)}</span>
+              <span>#${entry.entryId}</span>
+              <span>${escapeHtml(entry.date)}</span>
+              <span>Motor: ${escapeHtml(PROVIDER_LABELS[entry.provider] || entry.provider)}</span>
+            </div>
+          </div>
+        `;
+
+        const openTopicBtn = document.getElementById('lookup-open-topic-btn');
+        if (openTopicBtn && topic) {
+          openTopicBtn.addEventListener('click', () => {
+            closeEntryLookupModal();
+            if (topic.isHighDensity) {
+              openReader(topic.eksiTopicId);
+            } else {
+              openEksiPopup(topic.eksiUrl);
+            }
+          });
+        }
+        return;
+      }
+
+      // Arşivde yok -> Cloudflare engeli / eklenti köprüsü
+      pendingEntryLookupQuery = `#${data.entryId}`;
+      if (Array.isArray(data.sampleEntries) && data.sampleEntries.length > 0) {
+        renderEntrySamples(data.sampleEntries);
+      }
+
+      el.entryLookupResult.innerHTML = `
+        <div class="lookup-bridge-box">
+          <p>${escapeHtml(data.message)}</p>
+          <button type="button" id="lookup-open-eksi-bridge-btn" class="btn btn-eksi">
+            #${data.entryId} Entry'sini Ekşi'de Aç &amp; Mert Sözlük'e Besle ↗
+          </button>
+        </div>
+      `;
+
+      const bridgeBtn = document.getElementById('lookup-open-eksi-bridge-btn');
+      if (bridgeBtn) {
+        bridgeBtn.addEventListener('click', () => {
+          openEksiPopup(data.eksiEntryUrl);
+        });
+      }
+    } catch (err) {
+      el.entryLookupResult.innerHTML = `<div class="rt-feedback err">Bağlantı hatası: ${escapeHtml(err.message)}</div>`;
+    }
+  }
+
+  async function openEntryLookupModal(prefillQuery = '') {
+    if (!el.entryLookupModal) return;
+    el.entryLookupModal.classList.remove('hidden');
+    await loadEntrySamples();
+    if (prefillQuery) {
+      el.entryLookupInput.value = prefillQuery;
+      await runEntryLookup(prefillQuery);
+    } else {
+      el.entryLookupInput.focus();
+    }
+  }
+
+  function closeEntryLookupModal() {
+    pendingEntryLookupQuery = '';
+    if (el.entryLookupModal) {
+      el.entryLookupModal.classList.add('hidden');
+    }
+  }
+
+  if (el.openEntryLookupBtn) {
+    el.openEntryLookupBtn.addEventListener('click', () => openEntryLookupModal());
+  }
+  if (el.closeEntryLookupBtn) {
+    el.closeEntryLookupBtn.addEventListener('click', closeEntryLookupModal);
+  }
+  if (el.entryLookupModal) {
+    el.entryLookupModal.addEventListener('click', (ev) => {
+      if (ev.target === el.entryLookupModal) closeEntryLookupModal();
+    });
+  }
+  if (el.entryLookupForm) {
+    el.entryLookupForm.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      runEntryLookup(el.entryLookupInput.value);
+    });
+  }
+
+  // ==================== CANLI GERÇEK <-> MOCK GEÇİŞİ & BYOK GEMINI AYARLARI ====================
   function showRtFeedback(message, isError = false) {
     if (!el.rtFeedback) return;
     el.rtFeedback.textContent = message;
@@ -891,10 +1146,28 @@
   async function openRuntimeModal(prefillMessage = '') {
     if (!el.runtimeModal) return;
     el.rtFeedback.classList.add('hidden');
+    if (el.byokGeminiKey) {
+      el.byokGeminiKey.value = getUserGeminiKey();
+    }
+    syncByokBadgeUI();
+
     const res = await fetch('/api/runtime-config');
     if (res.ok) {
       const rt = await res.json();
       state.runtime = rt;
+      const isProd = Boolean(rt.isProduction);
+      if (el.serverRuntimeSection) {
+        el.serverRuntimeSection.classList.toggle('hidden', isProd);
+      }
+      if (el.serverRuntimeFooter) {
+        el.serverRuntimeFooter.classList.toggle('hidden', isProd);
+      }
+      if (el.runtimeModalSub) {
+        el.runtimeModalSub.textContent = isProd
+          ? 'Canlı üretim ortamındasınız. Sunucu ayarları kilitlidir; isterseniz kendi Gemini API anahtarınızı (BYOK) güvenle ekleyebilirsiniz.'
+          : 'Kendi API anahtarınızı tarayıcınızda kullanabilir veya yerel geliştirme/test ayarlarını anında değiştirebilirsiniz.';
+      }
+
       el.rtClassifierSelect.value =
         rt.classifier?.activeProvider === 'gemini' ? 'gemini' : 'mock';
       if (rt.classifier?.model) {
@@ -902,8 +1175,8 @@
       }
       el.rtGeminiKey.value = '';
       el.rtKeyStatus.textContent = rt.classifier?.hasGeminiKey
-        ? `Kayıtlı anahtar mevcut (${rt.classifier.maskedGeminiKey}). Değiştirmek istemiyorsanız boş bırakın.`
-        : 'Henüz GEMINI_API_KEY tanımlanmadı.';
+        ? `Kayıtlı sunucu anahtarı mevcut (${rt.classifier.maskedGeminiKey}). Değiştirmek istemiyorsanız boş bırakın.`
+        : 'Henüz sunucu GEMINI_API_KEY tanımlanmadı.';
       el.rtEksiSource.value = rt.eksiSource || 'mock';
       el.rtRealEksiUrl.value = rt.realEksiBaseUrl || 'https://eksisozluk.com';
     }
@@ -920,6 +1193,13 @@
   }
 
   async function refreshCurrentViewData() {
+    if (
+      pendingEntryLookupQuery &&
+      el.entryLookupModal &&
+      !el.entryLookupModal.classList.contains('hidden')
+    ) {
+      await runEntryLookup(pendingEntryLookupQuery);
+    }
     if (state.activeView === 'reader' && state.currentTopic?.eksiTopicId) {
       await refreshReaderEntries(state.currentTopic.eksiTopicId);
     } else if (state.activeView === 'search' && el.searchInput.value.trim()) {
@@ -930,8 +1210,10 @@
   }
 
   async function switchPresetQuick(targetPreset) {
+    if (state.runtime?.isProduction) return;
     const rtRes = await fetch('/api/runtime-config');
     const currentRt = rtRes.ok ? await rtRes.json() : null;
+    if (currentRt?.isProduction) return;
 
     if (targetPreset === 'real' && !currentRt?.classifier?.hasGeminiKey) {
       await openRuntimeModal(
@@ -953,6 +1235,73 @@
     state.runtime = updated;
     applyStatusToHeader(updated);
     await refreshCurrentViewData();
+  }
+
+  if (el.byokSaveBtn) {
+    el.byokSaveBtn.addEventListener('click', () => {
+      const val = (el.byokGeminiKey?.value || '').trim();
+      if (!val || val.length < 10) {
+        showRtFeedback('Lütfen geçerli bir Google AI Studio (Gemini) API anahtarı girin.', true);
+        return;
+      }
+      setUserGeminiKey(val);
+      if (state.runtime) applyStatusToHeader(state.runtime);
+      syncByokBadgeUI();
+      showRtFeedback(
+        'Kendi Gemini API anahtarınız yalnızca bu tarayıcıya kaydedildi. Artık isteklerinizde kendi kotanız kullanılacak.',
+        false
+      );
+    });
+  }
+
+  if (el.byokClearBtn) {
+    el.byokClearBtn.addEventListener('click', () => {
+      setUserGeminiKey('');
+      if (el.byokGeminiKey) el.byokGeminiKey.value = '';
+      if (state.runtime) applyStatusToHeader(state.runtime);
+      syncByokBadgeUI();
+      showRtFeedback("Kişisel anahtar temizlendi. Varsayılan sunucu API'sine dönüldü.", false);
+    });
+  }
+
+  if (el.byokTestBtn) {
+    el.byokTestBtn.addEventListener('click', async () => {
+      const keyVal = (el.byokGeminiKey?.value || '').trim();
+      if (!keyVal) {
+        showRtFeedback('Test için önce kendi Gemini API anahtarınızı girin.', true);
+        return;
+      }
+      el.byokTestBtn.disabled = true;
+      const oldLabel = el.byokTestBtn.textContent;
+      el.byokTestBtn.textContent = 'Test Ediliyor...';
+      try {
+        const res = await fetch('/api/runtime-config/test-gemini', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-User-Gemini-Key': keyVal
+          },
+          body: JSON.stringify({
+            geminiModel: el.rtGeminiModel?.value || 'gemini-3.5-flash-lite'
+          })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          showRtFeedback(data.error || 'Anahtar testi başarısız oldu.', true);
+          return;
+        }
+        const d = data.sampleDecision;
+        showRtFeedback(
+          `Anahtarınız çalışıyor (${data.modelUsed}, ${data.latencyMs} ms) — Örnek karar: ${d.category.toUpperCase()} (${d.score}/10, Bilgi %${pct(d.probabilities.bilgi)})`,
+          false
+        );
+      } catch (err) {
+        showRtFeedback(`Bağlantı hatası: ${err.message}`, true);
+      } finally {
+        el.byokTestBtn.disabled = false;
+        el.byokTestBtn.textContent = oldLabel;
+      }
+    });
   }
 
   if (el.presetMockBtn) {
@@ -1054,7 +1403,8 @@
       el.reclassifyTopicBtn.textContent = 'Analiz Ediliyor...';
       try {
         const res = await fetch(`/api/topics/${encodeURIComponent(targetId)}/reclassify`, {
-          method: 'POST'
+          method: 'POST',
+          headers: buildUserKeyHeaders()
         });
         if (res.ok) {
           await refreshReaderEntries(targetId);
@@ -1081,6 +1431,8 @@
     runDropdownSearch,
     runFullSearch,
     openReader,
+    openEntryLookupModal,
+    runEntryLookup,
     switchPresetQuick
   };
 })();
