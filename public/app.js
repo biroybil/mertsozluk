@@ -82,7 +82,6 @@
     syncChannelBtn: document.getElementById('sync-channel-btn'),
     yogunChannelBtn: document.getElementById('yogun-channel-btn'),
     channelList: document.getElementById('channel-list'),
-    activeExtraChannelIndicator: document.getElementById('active-extra-channel-indicator'),
     specialFeedsList: document.getElementById('special-feeds-list'),
     allChannelsToggleBtn: document.getElementById('all-channels-toggle-btn'),
     allChannelsPopover: document.getElementById('all-channels-popover'),
@@ -445,23 +444,17 @@
 
     if (el.allChannelsToggleBtn) {
       const activeExtra = (state.extraChannels || []).find((c) => c.slug === state.activeChannel);
-      el.allChannelsToggleBtn.classList.toggle('active', Boolean(activeExtra));
+      const activeSpecial = (state.specialFeeds || []).find((c) => c.slug === state.activeChannel);
+      const activeInsidePopover = activeExtra || activeSpecial;
+      el.allChannelsToggleBtn.classList.toggle('active', Boolean(activeInsidePopover));
       const totalCount = allTopicChannels.length;
-      if (activeExtra) {
+      if (activeSpecial) {
+        el.allChannelsToggleBtn.textContent = `${activeSpecial.name} ▾`;
+      } else if (activeExtra) {
         el.allChannelsToggleBtn.textContent = `#${activeExtra.name} ▾`;
       } else {
         el.allChannelsToggleBtn.textContent =
           totalCount > 0 ? `Tüm Kanallar (${totalCount}) ▾` : 'Tüm Kanallar ▾';
-      }
-      if (el.activeExtraChannelIndicator) {
-        if (activeExtra) {
-          el.activeExtraChannelIndicator.innerHTML =
-            `<span>Seçili kanal:</span><span class="subbar-active-tag">#${escapeHtml(activeExtra.name)}</span>`;
-          el.activeExtraChannelIndicator.classList.remove('hidden');
-        } else {
-          el.activeExtraChannelIndicator.innerHTML = '';
-          el.activeExtraChannelIndicator.classList.add('hidden');
-        }
       }
     }
   }

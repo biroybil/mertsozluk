@@ -370,71 +370,35 @@ body {
   align-items: center;
 }
 
-.channel-subbar {
-  background: #f8fafc;
-  border-top: 1px solid #eef2f6;
-}
-
-.channel-subbar-inner {
-  max-width: 1120px;
-  margin: 0 auto;
-  padding: 5px 20px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.subbar-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.78rem;
-  color: var(--text-muted);
-  white-space: nowrap;
-}
-
-.subbar-active-tag {
-  background: var(--brand-soft);
-  color: var(--brand);
-  border: 1px solid #bbf7d0;
+.all-channels-btn {
+  border: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--text);
+  padding: 5px 11px;
   border-radius: 999px;
-  padding: 2px 9px;
-  font-weight: 700;
-  font-size: 0.77rem;
-}
-
-.subbar-right {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-left: auto;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-.channel-subbar-sep {
-  width: 1px;
-  height: 15px;
-  background: #dce3ec;
+  font-size: 0.82rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
   flex-shrink: 0;
+  margin-left: auto;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 
 .special-feeds-list {
   display: flex;
-  gap: 5px;
+  gap: 6px;
   align-items: center;
   flex-shrink: 0;
 }
 
-.special-feed-btn,
-.all-channels-btn {
+.special-feed-btn {
   border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--text-muted);
-  padding: 3.5px 10px;
+  background: var(--surface-subtle);
+  color: var(--text);
+  padding: 5px 12px;
   border-radius: 999px;
-  font-size: 0.78rem;
+  font-size: 0.82rem;
   font-weight: 600;
   cursor: pointer;
   white-space: nowrap;
@@ -466,7 +430,7 @@ body {
   border: 1px solid var(--border);
   border-radius: 12px;
   box-shadow: var(--shadow-md);
-  padding: 14px 16px 16px;
+  padding: 14px 16px 14px;
   z-index: 60;
 }
 
@@ -482,6 +446,15 @@ body {
   display: flex;
   flex-wrap: wrap;
   gap: 7px;
+}
+
+.all-channels-popover-footer {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #eef2f6;
 }
 
 .extra-channel-chip {

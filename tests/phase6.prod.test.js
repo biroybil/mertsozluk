@@ -748,17 +748,17 @@ describe('FAZ 6 — Mert Sözlük Üretim Güvenliği, Supabase (PG) Adaptörü,
       await new Promise((r) => mockJevServer.close(r));
     }
 
-    // 5) Alt şerit DOM doğrulaması (DEBE, Başıboşlar, Tüm Kanallar 2. satırda sağa yaslı)
+    // 5) Tek satırlı kanal barı + Tüm Kanallar kutusu en alt sağda DEBE/Başıboşlar doğrulaması
     const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
     const domHtml = new JSDOM(indexHtml);
     const mainRow = domHtml.window.document.querySelector('.channel-bar-inner');
-    const subBar = domHtml.window.document.querySelector('.channel-subbar .subbar-right');
+    const popoverFooter = domHtml.window.document.querySelector('#all-channels-popover .all-channels-popover-footer');
     assert.ok(mainRow.querySelector('#yogun-channel-btn'), '#yoğun ana kanal satırında olmalı');
     assert.ok(mainRow.querySelector('#channel-list'), 'Hızlı kanallar ana kanal satırında olmalı');
-    assert.equal(mainRow.querySelector('#special-feeds-list'), null, 'DEBE/Başıboşlar üst satırdan alt şeride taşınmış olmalı');
-    assert.ok(subBar.querySelector('[data-channel="debe"]'), 'DEBE sağ alt şeritte olmalı');
-    assert.ok(subBar.querySelector('[data-channel="basiboslar"]'), 'Başıboşlar sağ alt şeritte olmalı');
-    assert.ok(subBar.querySelector('#all-channels-toggle-btn'), 'Tüm Kanallar sağ alt şeritte olmalı');
+    assert.ok(mainRow.querySelector('#all-channels-toggle-btn'), 'Tüm Kanallar butonu ana kanal satırında olmalı');
+    assert.equal(mainRow.querySelector('#special-feeds-list'), null, 'DEBE/Başıboşlar üst satırda değil açılır kutuda olmalı');
+    assert.ok(popoverFooter.querySelector('[data-channel="debe"]'), 'DEBE Tüm Kanallar kutusu en alt sağda olmalı');
+    assert.ok(popoverFooter.querySelector('[data-channel="basiboslar"]'), 'Başıboşlar Tüm Kanallar kutusu en alt sağda olmalı');
     domHtml.window.close();
 
     // 6) web-bridge.js güvenlik doğrulaması: anahtarı sayfaya sızdırmadan yalnızca motor adını aktarmalı
