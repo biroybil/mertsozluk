@@ -1655,20 +1655,23 @@ body {
 }
 
 .gh-preview-target {
-  background: rgba(46, 160, 67, 0.18);
+  background: rgba(46, 160, 67, 0.16);
   border: 1.5px solid #3fb950;
   color: #ffffff;
   margin-bottom: 5px;
 }
 
-.gh-preview-cta {
-  background: #238636;
-  color: #ffffff;
-  border-radius: 999px;
-  padding: 2px 9px;
-  font-size: 0.73rem;
-  font-weight: 700;
-  white-space: nowrap;
+.gh-red-arrow {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  filter: drop-shadow(0 0 6px rgba(239, 68, 68, 0.55));
+  animation: ghArrowNudge 1.2s ease-in-out infinite;
+}
+
+@keyframes ghArrowNudge {
+  0%, 100% { transform: translateX(0); }
+  50% { transform: translateX(-6px); }
 }
 
 .gh-preview-muted {

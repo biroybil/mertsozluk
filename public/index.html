@@ -370,7 +370,11 @@
             <div class="gh-preview-assets-title">▾ Assets</div>
             <div class="gh-preview-row gh-preview-target">
               <span class="gh-preview-file">📦 <strong>mert-sozluk-eklenti.zip</strong></span>
-              <span class="gh-preview-cta">Buraya tıkla &amp; indir ↗</span>
+              <span class="gh-red-arrow" aria-hidden="true">
+                <svg viewBox="0 0 56 20" width="56" height="20" fill="none" xmlns="http://www.w3.org/2000/svg">
+                  <path d="M54 10H6M6 10L15 3M6 10L15 17" stroke="#ef4444" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </span>
             </div>
             <div class="gh-preview-row gh-preview-muted">
               <span>Source code (zip)</span>
@@ -395,23 +399,13 @@
             </div>
           </div>
           <p class="field-hint" style="margin: 6px 0 0;">
-            Adres çubuğuna <code>chrome://extensions</code> yazın, sağ üstten <strong>Geliştirici modu</strong>nu açın, sol üstten <strong>Paketlenmemiş öğe yükle</strong> deyip ZIP'ten çıkardığınız klasörü seçin. Bu sayfayı yenilediğinizde kurulum butonu otomatik kaybolur.
+            Adres çubuğuna <code>chrome://extensions</code> yapıştırıp Enter'a basın (Chrome güvenliği gereği web sayfaları bu adresi otomatik açamaz). Sağ üstten <strong>Geliştirici modu</strong>nu açın, sol üstten <strong>Paketlenmemiş öğe yükle</strong> deyip çıkardığınız klasörü seçin.
           </p>
         </div>
       </div>
 
       <div class="modal-foot">
         <button id="close-install-ext-foot-btn" type="button" class="btn btn-secondary">Kapat</button>
-        <a
-          id="install-ext-github-btn"
-          class="btn btn-eksi"
-          href="https://github.com/biroybil/mertsozluk/releases/latest"
-          target="_blank"
-          rel="noopener noreferrer"
-          style="text-decoration:none;display:inline-flex;align-items:center;gap:6px;"
-        >
-          GitHub'dan İndir (Releases) ↗
-        </a>
       </div>
     </div>
   </div>
