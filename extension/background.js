@@ -7,6 +7,37 @@
 
 const DEFAULT_API_BASE = 'https://mert-sozluk.onrender.com';
 
+const PROVIDER_LABELS = {
+  gemini: 'Google Gemini',
+  jev: 'Jev AI (System-1)',
+  openai: 'OpenAI',
+  claude: 'Anthropic Claude',
+  groq: 'Groq',
+  mock: 'Yerel Mock'
+};
+
+const ALLOWED_PROVIDERS = new Set(['auto', 'gemini', 'jev', 'openai', 'claude', 'groq']);
+
+function detectProviderFromKey(rawKey, explicitProvider = 'auto') {
+  const chosen = String(explicitProvider || 'auto').toLowerCase().trim();
+  if (chosen && chosen !== 'auto' && ALLOWED_PROVIDERS.has(chosen)) {
+    return chosen;
+  }
+  const key = String(rawKey || '').trim();
+  if (!key) return 'gemini';
+  if (/^sk-ant-/i.test(key)) return 'claude';
+  if (/^gsk_/i.test(key)) return 'groq';
+  if (/^sk-/i.test(key)) return 'openai';
+  if (/^(AIza|AQ\.)/.test(key)) return 'gemini';
+  if (/^jev[_-]/i.test(key)) return 'jev';
+  return 'gemini';
+}
+
+function getProviderLabel(providerId) {
+  const clean = String(providerId || 'gemini').toLowerCase().trim();
+  return PROVIDER_LABELS[clean] || clean.toUpperCase();
+}
+
 function isSafeLocalApiBase(baseUrl) {
   try {
     const parsed = new URL(baseUrl);
@@ -44,29 +75,68 @@ function isValidAsciiApiKey(rawKey) {
   return /^[\x21-\x7E]{10,256}$/.test(clean);
 }
 
-async function getSettings() {
-  if (typeof chrome === 'undefined' || !chrome.storage?.local) {
-    return {
-      enabled: true,
-      apiBaseUrl: DEFAULT_API_BASE,
-      userGeminiKey: '',
-      lastByokError: ''
-    };
+function isSafeCustomAiUrl(rawUrl) {
+  const clean = String(rawUrl || '').trim();
+  if (!clean) return true;
+  try {
+    const parsed = new URL(clean);
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'eksisozluk.com' || host.endsWith('.eksisozluk.com')) return false;
+    if (parsed.port === '4000') return false;
+    if (parsed.protocol === 'https:' && host.includes('.')) return true;
+    if (
+      (parsed.protocol === 'http:' || parsed.protocol === 'https:') &&
+      (host === 'localhost' || host === '127.0.0.1')
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
   }
-  const stored = await chrome.storage.local.get({
+}
+
+async function getSettings() {
+  const defaults = {
     enabled: true,
     apiBaseUrl: DEFAULT_API_BASE,
     userGeminiKey: '',
+    userAiProvider: 'auto',
+    userAiModel: '',
+    userAiUrl: '',
     lastByokError: ''
-  });
+  };
+  if (typeof chrome === 'undefined' || !chrome.storage?.local) {
+    return {
+      ...defaults,
+      resolvedProvider: 'gemini',
+      resolvedProviderLabel: getProviderLabel('gemini')
+    };
+  }
+  const stored = await chrome.storage.local.get(defaults);
   const safeBase = isSafeLocalApiBase(stored.apiBaseUrl)
     ? stored.apiBaseUrl.replace(/\/+$/, '')
     : DEFAULT_API_BASE;
   const rawKey = String(stored.userGeminiKey || '').trim();
+  const validKey = isValidAsciiApiKey(rawKey) ? rawKey : '';
+  const rawProvider = String(stored.userAiProvider || 'auto').toLowerCase().trim();
+  const userAiProvider = ALLOWED_PROVIDERS.has(rawProvider) ? rawProvider : 'auto';
+  const userAiModel = /^[\x21-\x7E]{1,120}$/.test(String(stored.userAiModel || '').trim())
+    ? String(stored.userAiModel || '').trim()
+    : '';
+  const rawAiUrl = String(stored.userAiUrl || '').trim();
+  const userAiUrl = rawAiUrl && isSafeCustomAiUrl(rawAiUrl) ? rawAiUrl : '';
+  const resolvedProvider = detectProviderFromKey(validKey, userAiProvider);
+
   return {
     enabled: Boolean(stored.enabled),
     apiBaseUrl: safeBase,
-    userGeminiKey: isValidAsciiApiKey(rawKey) ? rawKey : '',
+    userGeminiKey: validKey,
+    userAiProvider,
+    userAiModel,
+    userAiUrl,
+    resolvedProvider,
+    resolvedProviderLabel: getProviderLabel(resolvedProvider),
     lastByokError: String(stored.lastByokError || '').trim()
   };
 }
@@ -85,8 +155,19 @@ async function callSuzgecApi(apiBaseUrl, endpointPath, options = {}) {
     'Content-Type': 'application/json',
     ...(options.headers || {})
   };
-  if (options.userGeminiKey && isValidAsciiApiKey(options.userGeminiKey)) {
-    headers['X-User-Gemini-Key'] = options.userGeminiKey.trim();
+  const key = String(options.userAiKey || options.userGeminiKey || '').trim();
+  if (key && isValidAsciiApiKey(key)) {
+    const provider = detectProviderFromKey(key, options.userAiProvider || 'auto');
+    headers['X-User-Ai-Key'] = key;
+    headers['X-User-Ai-Provider'] = provider;
+    // Geriye uyumluluk: eski sunucu sürümleri için X-User-Gemini-Key de gönderilir
+    headers['X-User-Gemini-Key'] = key;
+    if (options.userAiModel && /^[\x21-\x7E]{1,120}$/.test(String(options.userAiModel).trim())) {
+      headers['X-User-Ai-Model'] = String(options.userAiModel).trim();
+    }
+    if (options.userAiUrl && isSafeCustomAiUrl(options.userAiUrl)) {
+      headers['X-User-Ai-Url'] = String(options.userAiUrl).trim();
+    }
   }
 
   const response = await fetch(`${apiBaseUrl}${endpointPath}`, {
@@ -107,24 +188,28 @@ async function handleRuntimeMessage(message) {
   const type = message?.type;
 
   if (type === 'SUZGEC_GET_STATE') {
+    const baseState = {
+      ok: true,
+      enabled: settings.enabled,
+      apiBaseUrl: settings.apiBaseUrl,
+      hasUserGeminiKey: Boolean(settings.userGeminiKey),
+      userAiProvider: settings.userAiProvider,
+      resolvedProvider: settings.resolvedProvider,
+      resolvedProviderLabel: settings.resolvedProviderLabel,
+      userAiModel: settings.userAiModel,
+      userAiUrl: settings.userAiUrl,
+      lastByokError: settings.lastByokError
+    };
     try {
       const apiStatus = await callSuzgecApi(settings.apiBaseUrl, '/api/status');
       return {
-        ok: true,
-        enabled: settings.enabled,
-        apiBaseUrl: settings.apiBaseUrl,
-        hasUserGeminiKey: Boolean(settings.userGeminiKey),
-        lastByokError: settings.lastByokError,
+        ...baseState,
         connected: true,
         apiStatus
       };
     } catch (err) {
       return {
-        ok: true,
-        enabled: settings.enabled,
-        apiBaseUrl: settings.apiBaseUrl,
-        hasUserGeminiKey: Boolean(settings.userGeminiKey),
-        lastByokError: settings.lastByokError,
+        ...baseState,
         connected: false,
         error: err.message
       };
@@ -151,16 +236,51 @@ async function handleRuntimeMessage(message) {
       }
       patch.apiBaseUrl = cleaned;
     }
-    if (typeof message.userGeminiKey === 'string') {
-      const cleanKey = message.userGeminiKey.trim();
+    if (typeof message.userAiProvider === 'string') {
+      const cleanProv = message.userAiProvider.toLowerCase().trim();
+      if (!ALLOWED_PROVIDERS.has(cleanProv)) {
+        return { ok: false, error: 'Desteklenmeyen yapay zeka sağlayıcısı.' };
+      }
+      patch.userAiProvider = cleanProv;
+      patch.lastByokError = '';
+    }
+    if (typeof message.userAiModel === 'string') {
+      const cleanModel = message.userAiModel.trim();
+      if (cleanModel && !/^[\x21-\x7E]{1,120}$/.test(cleanModel)) {
+        return { ok: false, error: 'Geçersiz model adı biçimi.' };
+      }
+      patch.userAiModel = cleanModel;
+    }
+    if (typeof message.userAiUrl === 'string') {
+      const cleanAiUrl = message.userAiUrl.trim();
+      if (cleanAiUrl && !isSafeCustomAiUrl(cleanAiUrl)) {
+        return {
+          ok: false,
+          error: 'Geçersiz özel API URL adresi. Güvenli bir HTTPS adresi girin.'
+        };
+      }
+      patch.userAiUrl = cleanAiUrl;
+    }
+    const incomingKey =
+      typeof message.userAiKey === 'string'
+        ? message.userAiKey
+        : typeof message.userGeminiKey === 'string'
+          ? message.userGeminiKey
+          : null;
+    if (incomingKey !== null) {
+      const cleanKey = incomingKey.trim();
       if (cleanKey && !isValidAsciiApiKey(cleanKey)) {
         return {
           ok: false,
-          error: 'Geçersiz anahtar biçimi. Boşluk veya Türkçe karakter içermeyen Gemini API anahtarı girin.'
+          error: 'Geçersiz anahtar biçimi. Boşluk veya Türkçe karakter içermeyen bir API anahtarı girin.'
         };
       }
       patch.userGeminiKey = cleanKey;
       patch.lastByokError = '';
+      if (!cleanKey) {
+        patch.userAiModel = '';
+        patch.userAiUrl = '';
+      }
     }
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
       await chrome.storage.local.set(patch);
@@ -169,18 +289,25 @@ async function handleRuntimeMessage(message) {
     return {
       ok: true,
       apiBaseUrl: refreshed.apiBaseUrl,
-      hasUserGeminiKey: Boolean(refreshed.userGeminiKey)
+      hasUserGeminiKey: Boolean(refreshed.userGeminiKey),
+      userAiProvider: refreshed.userAiProvider,
+      resolvedProvider: refreshed.resolvedProvider,
+      resolvedProviderLabel: refreshed.resolvedProviderLabel,
+      userAiModel: refreshed.userAiModel,
+      userAiUrl: refreshed.userAiUrl
     };
   }
 
   if (type === 'SUZGEC_TEST_BYOK') {
     const candidateKey =
-      typeof message.userGeminiKey === 'string' && message.userGeminiKey.trim()
-        ? message.userGeminiKey.trim()
-        : settings.userGeminiKey;
+      typeof message.userAiKey === 'string' && message.userAiKey.trim()
+        ? message.userAiKey.trim()
+        : typeof message.userGeminiKey === 'string' && message.userGeminiKey.trim()
+          ? message.userGeminiKey.trim()
+          : settings.userGeminiKey;
 
     if (!candidateKey) {
-      return { ok: false, error: 'Test için önce bir Gemini API anahtarı girin veya kaydedin.' };
+      return { ok: false, error: 'Test için önce bir AI API anahtarı girin veya kaydedin.' };
     }
     if (!isValidAsciiApiKey(candidateKey)) {
       return {
@@ -189,11 +316,31 @@ async function handleRuntimeMessage(message) {
       };
     }
 
+    const candidateProvider =
+      typeof message.userAiProvider === 'string' && ALLOWED_PROVIDERS.has(message.userAiProvider.trim())
+        ? message.userAiProvider.trim()
+        : settings.userAiProvider;
+    const candidateModel =
+      typeof message.userAiModel === 'string' ? message.userAiModel.trim() : settings.userAiModel;
+    const candidateUrl =
+      typeof message.userAiUrl === 'string' ? message.userAiUrl.trim() : settings.userAiUrl;
+
+    if (candidateUrl && !isSafeCustomAiUrl(candidateUrl)) {
+      return { ok: false, error: 'Geçersiz özel API URL adresi.' };
+    }
+
     try {
-      const result = await callSuzgecApi(settings.apiBaseUrl, '/api/runtime-config/test-gemini', {
+      const result = await callSuzgecApi(settings.apiBaseUrl, '/api/byok/test', {
         method: 'POST',
-        body: {},
-        userGeminiKey: candidateKey
+        body: {
+          provider: detectProviderFromKey(candidateKey, candidateProvider),
+          model: candidateModel,
+          apiUrl: candidateUrl
+        },
+        userAiKey: candidateKey,
+        userAiProvider: candidateProvider,
+        userAiModel: candidateModel,
+        userAiUrl: candidateUrl
       });
       await saveLastByokError('');
       return { ok: true, data: result };
@@ -220,7 +367,10 @@ async function handleRuntimeMessage(message) {
     const result = await callSuzgecApi(settings.apiBaseUrl, '/api/ingest', {
       method: 'POST',
       body: message.payload,
-      userGeminiKey: settings.userGeminiKey
+      userAiKey: settings.userGeminiKey,
+      userAiProvider: settings.userAiProvider,
+      userAiModel: settings.userAiModel,
+      userAiUrl: settings.userAiUrl
     });
     if (settings.userGeminiKey) {
       await saveLastByokError(result.byokWarning || '');
@@ -232,7 +382,10 @@ async function handleRuntimeMessage(message) {
     const result = await callSuzgecApi(settings.apiBaseUrl, '/api/ingest-batch', {
       method: 'POST',
       body: message.payload,
-      userGeminiKey: settings.userGeminiKey
+      userAiKey: settings.userGeminiKey,
+      userAiProvider: settings.userAiProvider,
+      userAiModel: settings.userAiModel,
+      userAiUrl: settings.userAiUrl
     });
     if (settings.userGeminiKey) {
       await saveLastByokError(result.byokWarning || '');
@@ -274,8 +427,12 @@ if (typeof chrome !== 'undefined' && chrome.runtime?.onMessage) {
 if (typeof module !== 'undefined' && module.exports) {
   module.exports = {
     DEFAULT_API_BASE,
+    PROVIDER_LABELS,
+    detectProviderFromKey,
+    getProviderLabel,
     isSafeLocalApiBase,
     isValidAsciiApiKey,
+    isSafeCustomAiUrl,
     handleRuntimeMessage
   };
 }

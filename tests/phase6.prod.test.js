@@ -652,4 +652,119 @@ describe('FAZ 6 — Mert Sözlük Üretim Güvenliği, Supabase (PG) Adaptörü,
     assert.equal(debeRes.pendingItems.length, 1);
     assert.equal(debeRes.pendingItems[0].entryId, 999000111);
   });
+
+  it('Çoklu Sağlayıcı BYOK (Gemini/Jev/OpenAI/Claude/Groq), Doğal Jev System-1, SSRF Koruması, Dinamik Motor Adı ve Alt Şerit', async () => {
+    const http = require('http');
+    const {
+      detectProviderFromApiKey,
+      isSafeExternalAiUrl,
+      OpenAICompatibleClassifierAdapter,
+      AnthropicClassifierAdapter
+    } = require('../server/services/classifier');
+
+    // 1) Anahtardan otomatik sağlayıcı algılama
+    assert.equal(detectProviderFromApiKey('AIzaSyDemoKey123456789'), 'gemini');
+    assert.equal(detectProviderFromApiKey('sk-ant-api03-DemoKey12345'), 'claude');
+    assert.equal(detectProviderFromApiKey('gsk_DemoGroqKey123456789'), 'groq');
+    assert.equal(detectProviderFromApiKey('sk-proj-DemoOpenAiKey12345'), 'openai');
+    assert.equal(detectProviderFromApiKey('jev_DemoSystem1Key12345'), 'jev');
+    assert.equal(detectProviderFromApiKey('custom-opaque-key-12345', 'jev'), 'jev');
+
+    // 2) SSRF URL koruması
+    assert.equal(isSafeExternalAiUrl('https://api.jev.ai/v1/classify', { allowLocalhost: false }), true);
+    assert.equal(isSafeExternalAiUrl('http://169.254.169.254/latest/meta-data', { allowLocalhost: false }), false);
+    assert.equal(isSafeExternalAiUrl('https://10.0.0.5/v1', { allowLocalhost: false }), false);
+    assert.equal(isSafeExternalAiUrl('https://eksisozluk.com/api', { allowLocalhost: true }), false);
+
+    // 3) OpenAI / Groq / Claude otomatik System-1 istek gövdeleri
+    const openaiAdapter = new OpenAICompatibleClassifierAdapter({
+      providerName: 'openai',
+      apiKey: 'sk-test-1234567890'
+    });
+    const oaiBody = openaiAdapter.buildRequestBody('test başlık', [{ entryId: 1, content: 'test' }]);
+    assert.equal(oaiBody.temperature, 0);
+    assert.equal(oaiBody.response_format?.type, 'json_object');
+
+    const openaiReasoning = new OpenAICompatibleClassifierAdapter({
+      providerName: 'openai',
+      apiKey: 'sk-test-1234567890',
+      model: 'gpt-5-mini'
+    });
+    const oaiReasonBody = openaiReasoning.buildRequestBody('test başlık', [{ entryId: 1, content: 'test' }]);
+    assert.equal(oaiReasonBody.reasoning_effort, 'minimal');
+    assert.equal(oaiReasonBody.temperature, undefined);
+
+    const claudeAdapter = new AnthropicClassifierAdapter({ apiKey: 'sk-ant-test-1234567890' });
+    const claudeBody = claudeAdapter.buildRequestBody('test başlık', [{ entryId: 1, content: 'test' }]);
+    assert.equal(claudeBody.temperature, 0);
+    assert.equal(claudeBody.tool_choice?.name, 'submit_classification');
+
+    // 4) Doğal Jev System-1 E2E testi (düşünme kısma ayarı OLMADAN sadece choice/score/topicChannels şeması!)
+    let receivedJevBody = null;
+    const mockJevServer = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', (c) => (raw += c));
+      req.on('end', () => {
+        receivedJevBody = JSON.parse(raw || '{}');
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            decisions: [
+              {
+                entryId: 1,
+                choice: 'bilgi',
+                score: 9,
+                probabilities: { bilgi: 0.91, mizah: 0.03, ironi: 0.03, yakinma: 0.03 }
+              }
+            ],
+            topicChannels: [{ topicTitle: 'veritabanı indeksleme mimarisi', channels: ['teknoloji'] }]
+          })
+        );
+      });
+    });
+
+    await new Promise((resolve) => mockJevServer.listen(0, '127.0.0.1', resolve));
+    const mockJevUrl = `http://127.0.0.1:${mockJevServer.address().port}/v1/classify`;
+    try {
+      const realClassifier = new ClassifierService({ requestedProvider: 'mock' });
+      const testRes = await realClassifier.testUserApiConnection({
+        apiKey: 'jev_test_secret_123456',
+        provider: 'auto',
+        apiUrl: mockJevUrl,
+        isUserScoped: true
+      });
+      assert.equal(testRes.ok, true);
+      assert.equal(testRes.provider, 'jev');
+      assert.equal(testRes.providerLabel, 'Jev AI (System-1)');
+      assert.equal(testRes.nativeSystem1, true);
+      assert.equal(testRes.thinkingConfig, null, 'Jev doğal System-1 olduğu için thinkingConfig göndermemeli');
+      assert.equal(testRes.sampleDecision.provider, 'jev');
+      assert.equal(testRes.sampleDecision.category, 'bilgi');
+      assert.equal(receivedJevBody.mode, 'system-1');
+      assert.deepEqual(receivedJevBody.schema.choice, ['bilgi', 'mizah', 'ironi', 'yakinma']);
+      assert.ok(Array.isArray(receivedJevBody.schema.topicChannels.choices));
+      assert.equal(receivedJevBody.thinkingConfig, undefined);
+    } finally {
+      await new Promise((r) => mockJevServer.close(r));
+    }
+
+    // 5) Alt şerit DOM doğrulaması (DEBE, Başıboşlar, Tüm Kanallar 2. satırda sağa yaslı)
+    const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+    const domHtml = new JSDOM(indexHtml);
+    const mainRow = domHtml.window.document.querySelector('.channel-bar-inner');
+    const subBar = domHtml.window.document.querySelector('.channel-subbar .subbar-right');
+    assert.ok(mainRow.querySelector('#yogun-channel-btn'), '#yoğun ana kanal satırında olmalı');
+    assert.ok(mainRow.querySelector('#channel-list'), 'Hızlı kanallar ana kanal satırında olmalı');
+    assert.equal(mainRow.querySelector('#special-feeds-list'), null, 'DEBE/Başıboşlar üst satırdan alt şeride taşınmış olmalı');
+    assert.ok(subBar.querySelector('[data-channel="debe"]'), 'DEBE sağ alt şeritte olmalı');
+    assert.ok(subBar.querySelector('[data-channel="basiboslar"]'), 'Başıboşlar sağ alt şeritte olmalı');
+    assert.ok(subBar.querySelector('#all-channels-toggle-btn'), 'Tüm Kanallar sağ alt şeritte olmalı');
+    domHtml.window.close();
+
+    // 6) web-bridge.js güvenlik doğrulaması: anahtarı sayfaya sızdırmadan yalnızca motor adını aktarmalı
+    const bridgeCode = fs.readFileSync(path.join(__dirname, '..', 'extension', 'web-bridge.js'), 'utf8');
+    assert.equal(/\bfetch\s*\(|XMLHttpRequest|sendBeacon/.test(bridgeCode), false);
+    assert.equal(extBackground.detectProviderFromKey('sk-ant-1234567890'), 'claude');
+    assert.equal(extBackground.getProviderLabel('jev'), 'Jev AI (System-1)');
+  });
 });

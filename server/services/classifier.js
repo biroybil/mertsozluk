@@ -6,6 +6,153 @@ const TOPIC_CHANNEL_SLUGS = (config.allChannels || config.channels || [])
   .filter((c) => c.group === 'channel')
   .map((c) => c.slug);
 
+const PROVIDER_CATALOG = {
+  gemini: {
+    id: 'gemini',
+    label: 'Google Gemini',
+    defaultModel: 'gemini-3.5-flash-lite',
+    nativeSystem1: false
+  },
+  jev: {
+    id: 'jev',
+    label: 'Jev AI (System-1)',
+    defaultModel: 'jev-system-1',
+    nativeSystem1: true
+  },
+  openai: {
+    id: 'openai',
+    label: 'OpenAI',
+    defaultModel: 'gpt-4o-mini',
+    nativeSystem1: false
+  },
+  claude: {
+    id: 'claude',
+    label: 'Anthropic Claude',
+    defaultModel: 'claude-3-5-haiku-latest',
+    nativeSystem1: false
+  },
+  groq: {
+    id: 'groq',
+    label: 'Groq',
+    defaultModel: 'llama-3.1-8b-instant',
+    nativeSystem1: false
+  },
+  mock: {
+    id: 'mock',
+    label: 'Yerel Mock',
+    defaultModel: 'mock',
+    nativeSystem1: true
+  }
+};
+
+const BYOK_PROVIDERS = new Set(['gemini', 'jev', 'openai', 'claude', 'groq']);
+
+function getProviderLabel(providerId) {
+  const clean = String(providerId || 'mock').toLowerCase().trim();
+  return PROVIDER_CATALOG[clean]?.label || clean.toUpperCase();
+}
+
+/**
+ * Kullanıcının girdiği API anahtarından sağlayıcıyı otomatik algılar.
+ * Açıkça geçerli bir sağlayıcı seçilmişse (auto değilse) kullanıcı seçimine öncelik verir.
+ */
+function detectProviderFromApiKey(apiKey, explicitProvider = '') {
+  const chosen = String(explicitProvider || '').toLowerCase().trim();
+  if (chosen && chosen !== 'auto' && BYOK_PROVIDERS.has(chosen)) {
+    return chosen;
+  }
+
+  const key = String(apiKey || '').trim();
+  if (!key) return 'gemini';
+  if (/^sk-ant-/i.test(key)) return 'claude';
+  if (/^gsk_/i.test(key)) return 'groq';
+  if (/^sk-/i.test(key)) return 'openai';
+  if (/^(AIza|AQ\.)/.test(key)) return 'gemini';
+  if (/^jev[_-]/i.test(key)) return 'jev';
+  return 'gemini';
+}
+
+function isSafeExternalAiUrl(rawUrl, { allowLocalhost = !config.isProduction } = {}) {
+  try {
+    const parsed = new URL(String(rawUrl || '').trim());
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'eksisozluk.com' || host.endsWith('.eksisozluk.com')) return false;
+
+    const isLocal = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+    if (isLocal) {
+      return Boolean(allowLocalhost && (parsed.protocol === 'http:' || parsed.protocol === 'https:'));
+    }
+
+    if (parsed.protocol !== 'https:') return false;
+    // Özel ağ / metadata IP bloklarına SSRF engeli
+    if (
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^127\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+      /^0\./.test(host)
+    ) {
+      return false;
+    }
+    return host.includes('.');
+  } catch {
+    return false;
+  }
+}
+
+function extractTopicChannelsMap(rawTopicChannels, defaultTopicTitle) {
+  const topicChannelsByTitle = new Map();
+  if (!Array.isArray(rawTopicChannels)) return topicChannelsByTitle;
+
+  if (rawTopicChannels.every((x) => typeof x === 'string')) {
+    const clean = normalizeTopicChannels(rawTopicChannels);
+    if (clean.length > 0 && defaultTopicTitle) {
+      topicChannelsByTitle.set(normalizeTitleKey(defaultTopicTitle), clean);
+    }
+  } else {
+    for (const tc of rawTopicChannels) {
+      if (!tc || typeof tc !== 'object') continue;
+      const tKey = normalizeTitleKey(tc.topicTitle || defaultTopicTitle);
+      const clean = normalizeTopicChannels(tc.channels);
+      if (tKey && clean.length > 0) {
+        const prev = topicChannelsByTitle.get(tKey) || [];
+        topicChannelsByTitle.set(tKey, Array.from(new Set([...prev, ...clean])).slice(0, 3));
+      }
+    }
+  }
+  return topicChannelsByTitle;
+}
+
+function buildSharedSystem1Prompt(topicTitle, chunk) {
+  const uniqueTitles = Array.from(
+    new Set(chunk.map((e) => String(e.topicTitle || topicTitle || '').trim()).filter(Boolean))
+  );
+  const itemsText = chunk
+    .map(
+      (e) =>
+        `ID=${e.entryId}\n[Başlık]: ${e.topicTitle || topicTitle}\n[Yorum]: ${String(e.content || '').slice(0, 900)}`
+    )
+    .join('\n---\n');
+
+  const systemInstruction =
+    'Sen Mert Sözlük System-1 karar motorusun. Ekşi Sözlük yorumlarını hızlı, deterministik ve nesnel biçimde sınıflandırırsın. ' +
+    'Her yorum için yalnızca 4 kategoriden birini seç: "bilgi" (teknik, öğretici, kaynaklı, analitik, bilgilendirici), ' +
+    '"mizah" (espri, güldürü), "ironi" (kinaye, alaycı ters anlam, (!)), "yakinma" (şikayet, öfke, sitem, dert yanma). ' +
+    'score: 1-10 tamsayı katkı puanı. probabilities: bilgi, mizah, ironi, yakinma toplamı 1.0 olan 4 olasılık. ' +
+    `Ayrıca her benzersiz başlık için şu 27 Ekşi konu kanalından en uygun 1-2 slug seç (asla gundem/debe/basiboslar yazma): ${TOPIC_CHANNEL_SLUGS.join(', ')}. ` +
+    'SADECE geçerli JSON döndür: {"decisions":[{"entryId":1,"category":"bilgi","score":8,"probabilities":{"bilgi":0.85,"mizah":0.05,"ironi":0.05,"yakinma":0.05}}],"topicChannels":[{"topicTitle":"...","channels":["teknoloji"]}]}.';
+
+  const userPrompt = `Başlıklar: ${uniqueTitles.join(' | ')}\nAşağıdaki ${chunk.length} Ekşi Sözlük yorumunu sınıflandır:\n\n${itemsText}`;
+  return { systemInstruction, userPrompt };
+}
+
+function stripJsonCodeFence(rawText) {
+  const trimmed = String(rawText || '').trim();
+  const match = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  return match ? match[1].trim() : trimmed;
+}
+
 function normalizeChannelKey(raw) {
   return String(raw || '')
     .trim()
@@ -545,77 +692,383 @@ class GeminiClassifierAdapter {
 }
 
 /**
- * Jev System-1 TypeSafe API Adapter (Choice + Score)
+ * Jev System-1 TypeSafe API Adapter (Doğal System-1: thinking kısma ayarı gerekmez, doğrudan choice/score/topicChannels şeması gönderilir)
  */
 class JevClassifierAdapter {
-  constructor({ apiKey, apiUrl, fallbackAdapter, timeoutMs = config.safety.aiTimeoutMs }) {
+  constructor({ apiKey, apiUrl, model = 'jev-system-1', fallbackAdapter, timeoutMs = config.safety.aiTimeoutMs }) {
     this.name = 'jev';
     this.apiKey = apiKey;
+    this.apiUrl = apiUrl || config.classifier.jevApiUrl;
+    this.model = model || 'jev-system-1';
+    this.fallbackAdapter = fallbackAdapter;
+    this.timeoutMs = timeoutMs;
+  }
+
+  async classifyChunk(topicTitle, chunk, { strict = false, onExternalHttpCall } = {}) {
+    if (typeof onExternalHttpCall === 'function') {
+      onExternalHttpCall();
+    }
+    const res = await fetch(this.apiUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.apiKey}`
+      },
+      signal: AbortSignal.timeout(this.timeoutMs),
+      body: JSON.stringify({
+        mode: 'system-1',
+        schema: {
+          choice: VALID_CATEGORIES,
+          score: { min: 1, max: 10, integer: true },
+          probabilities: true,
+          topicChannels: {
+            choices: TOPIC_CHANNEL_SLUGS,
+            maxItems: 2
+          }
+        },
+        inputs: chunk.map((e) => ({
+          entryId: Number(e.entryId),
+          topicTitle: e.topicTitle || topicTitle,
+          prompt: `[Başlık]: ${e.topicTitle || topicTitle}\n[Yorum]: ${e.content}`
+        }))
+      })
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      const err = new Error(`Jev API hatası (${res.status}): ${errText.slice(0, 200)}`);
+      err.httpStatus = res.status;
+      throw err;
+    }
+
+    const data = await res.json();
+    const outputs = Array.isArray(data?.decisions || data?.results) ? (data.decisions || data.results) : [];
+    const resultMap = new Map();
+    for (const item of outputs) {
+      if (item && item.entryId != null) {
+        resultMap.set(
+          Number(item.entryId),
+          normalizeDecision(
+            {
+              category: item.choice || item.category,
+              score: item.score,
+              probabilities: item.probabilities
+            },
+            this.name
+          )
+        );
+      }
+    }
+
+    const topicChannelsByTitle = extractTopicChannelsMap(data?.topicChannels, topicTitle);
+    resultMap.topicChannelsByTitle = topicChannelsByTitle;
+    resultMap.topicChannels = topicChannelsByTitle.get(normalizeTitleKey(topicTitle)) || [];
+
+    if (!strict && this.fallbackAdapter) {
+      for (const entry of chunk) {
+        const id = Number(entry.entryId);
+        if (!resultMap.has(id)) {
+          resultMap.set(id, this.fallbackAdapter.classifyOne(entry.topicTitle || topicTitle, entry.content));
+        }
+      }
+    }
+    return resultMap;
+  }
+
+  async classifyBatch(topicTitle, entries, hooks = {}) {
+    const combined = new Map();
+    const mergedChannelsByTitle = new Map();
+    for (let i = 0; i < entries.length; i += BATCH_CHUNK_SIZE) {
+      const chunk = entries.slice(i, i + BATCH_CHUNK_SIZE);
+      const chunkResult = await this.classifyChunk(topicTitle, chunk, hooks);
+      for (const [k, v] of chunkResult.entries()) {
+        combined.set(k, v);
+      }
+      if (chunkResult.topicChannelsByTitle instanceof Map) {
+        for (const [tKey, chs] of chunkResult.topicChannelsByTitle.entries()) {
+          const prev = mergedChannelsByTitle.get(tKey) || [];
+          mergedChannelsByTitle.set(tKey, Array.from(new Set([...prev, ...chs])).slice(0, 3));
+        }
+      }
+    }
+    combined.topicChannelsByTitle = mergedChannelsByTitle;
+    combined.topicChannels = mergedChannelsByTitle.get(normalizeTitleKey(topicTitle)) || [];
+    return combined;
+  }
+}
+
+/**
+ * OpenAI & Groq (OpenAI-uyumlu Chat Completions) System-1 Adapter
+ * Reasoning modellerde otomatik reasoning_effort="minimal"/"low", standart modellerde temperature=0 + JSON çıktı zorlar.
+ */
+class OpenAICompatibleClassifierAdapter {
+  constructor({
+    providerName = 'openai',
+    apiKey,
+    model,
+    apiUrl,
+    fallbackAdapter,
+    timeoutMs = config.safety.aiTimeoutMs
+  }) {
+    this.name = providerName;
+    this.apiKey = apiKey;
+    const isGroq = providerName === 'groq';
+    this.model = model || (isGroq ? 'llama-3.1-8b-instant' : 'gpt-4o-mini');
+    this.apiUrl =
+      apiUrl ||
+      (isGroq
+        ? 'https://api.groq.com/openai/v1/chat/completions'
+        : 'https://api.openai.com/v1/chat/completions');
+    this.fallbackAdapter = fallbackAdapter;
+    this.timeoutMs = timeoutMs;
+  }
+
+  buildRequestBody(topicTitle, chunk) {
+    const { systemInstruction, userPrompt } = buildSharedSystem1Prompt(topicTitle, chunk);
+    const cleanModel = String(this.model || '').toLowerCase();
+    const isReasoningModel = this.name === 'openai' && /^(o1|o3|o4|gpt-5)\b/.test(cleanModel);
+
+    const body = {
+      model: this.model,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: systemInstruction },
+        { role: 'user', content: userPrompt }
+      ]
+    };
+
+    if (isReasoningModel) {
+      body.reasoning_effort = /^gpt-5/.test(cleanModel) ? 'minimal' : 'low';
+    } else {
+      body.temperature = 0;
+    }
+    return body;
+  }
+
+  async classifyChunk(topicTitle, chunk, { strict = false, onExternalHttpCall } = {}) {
+    if (typeof onExternalHttpCall === 'function') {
+      onExternalHttpCall();
+    }
+    const res = await fetch(this.apiUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${this.apiKey}`
+      },
+      signal: AbortSignal.timeout(this.timeoutMs),
+      body: JSON.stringify(this.buildRequestBody(topicTitle, chunk))
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      const err = new Error(
+        `${getProviderLabel(this.name)} API hatası (${res.status}): ${errText.slice(0, 200)}`
+      );
+      err.httpStatus = res.status;
+      throw err;
+    }
+
+    const data = await res.json();
+    const rawText = data?.choices?.[0]?.message?.content;
+    if (!rawText) {
+      throw new Error(`${getProviderLabel(this.name)} boş içerik döndürdü.`);
+    }
+
+    const parsed = JSON.parse(stripJsonCodeFence(rawText));
+    const decisions = Array.isArray(parsed?.decisions) ? parsed.decisions : [];
+    const resultMap = new Map();
+    for (const item of decisions) {
+      if (item && item.entryId != null) {
+        resultMap.set(Number(item.entryId), normalizeDecision(item, this.name));
+      }
+    }
+
+    const topicChannelsByTitle = extractTopicChannelsMap(parsed?.topicChannels, topicTitle);
+    resultMap.topicChannelsByTitle = topicChannelsByTitle;
+    resultMap.topicChannels = topicChannelsByTitle.get(normalizeTitleKey(topicTitle)) || [];
+
+    if (!strict && this.fallbackAdapter) {
+      for (const entry of chunk) {
+        const id = Number(entry.entryId);
+        if (!resultMap.has(id)) {
+          resultMap.set(id, this.fallbackAdapter.classifyOne(entry.topicTitle || topicTitle, entry.content));
+        }
+      }
+    }
+    return resultMap;
+  }
+
+  async classifyBatch(topicTitle, entries, hooks = {}) {
+    const combined = new Map();
+    const mergedChannelsByTitle = new Map();
+    for (let i = 0; i < entries.length; i += BATCH_CHUNK_SIZE) {
+      const chunk = entries.slice(i, i + BATCH_CHUNK_SIZE);
+      const chunkResult = await this.classifyChunk(topicTitle, chunk, hooks);
+      for (const [k, v] of chunkResult.entries()) {
+        combined.set(k, v);
+      }
+      if (chunkResult.topicChannelsByTitle instanceof Map) {
+        for (const [tKey, chs] of chunkResult.topicChannelsByTitle.entries()) {
+          const prev = mergedChannelsByTitle.get(tKey) || [];
+          mergedChannelsByTitle.set(tKey, Array.from(new Set([...prev, ...chs])).slice(0, 3));
+        }
+      }
+    }
+    combined.topicChannelsByTitle = mergedChannelsByTitle;
+    combined.topicChannels = mergedChannelsByTitle.get(normalizeTitleKey(topicTitle)) || [];
+    return combined;
+  }
+}
+
+/**
+ * Anthropic Claude System-1 Adapter (temperature=0 + zorunlu tool_choice ile %100 şemaya uygun hızlı çıktı)
+ */
+class AnthropicClassifierAdapter {
+  constructor({
+    apiKey,
+    model = 'claude-3-5-haiku-latest',
+    apiUrl = 'https://api.anthropic.com/v1/messages',
+    fallbackAdapter,
+    timeoutMs = config.safety.aiTimeoutMs
+  }) {
+    this.name = 'claude';
+    this.apiKey = apiKey;
+    this.model = model || 'claude-3-5-haiku-latest';
     this.apiUrl = apiUrl;
     this.fallbackAdapter = fallbackAdapter;
     this.timeoutMs = timeoutMs;
   }
 
-  async classifyBatch(topicTitle, entries, { onExternalHttpCall } = {}) {
-    const combined = new Map();
-    for (let i = 0; i < entries.length; i += BATCH_CHUNK_SIZE) {
-      const chunk = entries.slice(i, i + BATCH_CHUNK_SIZE);
-      if (typeof onExternalHttpCall === 'function') {
-        onExternalHttpCall();
-      }
-      const res = await fetch(this.apiUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${this.apiKey}`
-        },
-        signal: AbortSignal.timeout(this.timeoutMs),
-        body: JSON.stringify({
-          mode: 'system-1',
-          schema: {
-            choice: VALID_CATEGORIES,
-            score: { min: 1, max: 10, integer: true },
-            probabilities: true
-          },
-          inputs: chunk.map((e) => ({
-            entryId: Number(e.entryId),
-            prompt: `[Başlık]: ${topicTitle}\n[Yorum]: ${e.content}`
-          }))
-        })
-      });
-
-      if (!res.ok) {
-        const errText = await res.text().catch(() => '');
-        const err = new Error(`Jev API hatası (${res.status}): ${errText.slice(0, 200)}`);
-        err.httpStatus = res.status;
-        throw err;
-      }
-
-      const data = await res.json();
-      const outputs = Array.isArray(data?.decisions || data?.results) ? (data.decisions || data.results) : [];
-      for (const item of outputs) {
-        if (item && item.entryId != null) {
-          combined.set(
-            Number(item.entryId),
-            normalizeDecision(
-              {
-                category: item.choice || item.category,
-                score: item.score,
-                probabilities: item.probabilities
+  buildRequestBody(topicTitle, chunk) {
+    const { systemInstruction, userPrompt } = buildSharedSystem1Prompt(topicTitle, chunk);
+    return {
+      model: this.model,
+      max_tokens: 2048,
+      temperature: 0,
+      system: systemInstruction,
+      tools: [
+        {
+          name: 'submit_classification',
+          description: 'Ekşi Sözlük yorumları için System-1 sınıflandırma ve kanal sonuçlarını kaydet.',
+          input_schema: {
+            type: 'object',
+            properties: {
+              decisions: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    entryId: { type: 'integer' },
+                    category: { type: 'string', enum: VALID_CATEGORIES },
+                    score: { type: 'integer' },
+                    probabilities: {
+                      type: 'object',
+                      properties: {
+                        bilgi: { type: 'number' },
+                        mizah: { type: 'number' },
+                        ironi: { type: 'number' },
+                        yakinma: { type: 'number' }
+                      },
+                      required: ['bilgi', 'mizah', 'ironi', 'yakinma']
+                    }
+                  },
+                  required: ['entryId', 'category', 'score', 'probabilities']
+                }
               },
-              this.name
-            )
-          );
+              topicChannels: {
+                type: 'array',
+                items: {
+                  type: 'object',
+                  properties: {
+                    topicTitle: { type: 'string' },
+                    channels: {
+                      type: 'array',
+                      items: { type: 'string', enum: TOPIC_CHANNEL_SLUGS }
+                    }
+                  },
+                  required: ['topicTitle', 'channels']
+                }
+              }
+            },
+            required: ['decisions']
+          }
         }
-      }
+      ],
+      tool_choice: { type: 'tool', name: 'submit_classification' },
+      messages: [{ role: 'user', content: userPrompt }]
+    };
+  }
 
+  async classifyChunk(topicTitle, chunk, { strict = false, onExternalHttpCall } = {}) {
+    if (typeof onExternalHttpCall === 'function') {
+      onExternalHttpCall();
+    }
+    const res = await fetch(this.apiUrl, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-api-key': this.apiKey,
+        'anthropic-version': '2023-06-01'
+      },
+      signal: AbortSignal.timeout(this.timeoutMs),
+      body: JSON.stringify(this.buildRequestBody(topicTitle, chunk))
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      const err = new Error(`Anthropic Claude API hatası (${res.status}): ${errText.slice(0, 200)}`);
+      err.httpStatus = res.status;
+      throw err;
+    }
+
+    const data = await res.json();
+    const contentBlocks = Array.isArray(data?.content) ? data.content : [];
+    const toolBlock = contentBlocks.find((b) => b?.type === 'tool_use' && b?.input);
+    const parsed = toolBlock
+      ? toolBlock.input
+      : JSON.parse(stripJsonCodeFence(contentBlocks.find((b) => b?.text)?.text || '{}'));
+
+    const decisions = Array.isArray(parsed?.decisions) ? parsed.decisions : [];
+    const resultMap = new Map();
+    for (const item of decisions) {
+      if (item && item.entryId != null) {
+        resultMap.set(Number(item.entryId), normalizeDecision(item, this.name));
+      }
+    }
+
+    const topicChannelsByTitle = extractTopicChannelsMap(parsed?.topicChannels, topicTitle);
+    resultMap.topicChannelsByTitle = topicChannelsByTitle;
+    resultMap.topicChannels = topicChannelsByTitle.get(normalizeTitleKey(topicTitle)) || [];
+
+    if (!strict && this.fallbackAdapter) {
       for (const entry of chunk) {
         const id = Number(entry.entryId);
-        if (!combined.has(id)) {
-          combined.set(id, this.fallbackAdapter.classifyOne(topicTitle, entry.content));
+        if (!resultMap.has(id)) {
+          resultMap.set(id, this.fallbackAdapter.classifyOne(entry.topicTitle || topicTitle, entry.content));
         }
       }
     }
+    return resultMap;
+  }
+
+  async classifyBatch(topicTitle, entries, hooks = {}) {
+    const combined = new Map();
+    const mergedChannelsByTitle = new Map();
+    for (let i = 0; i < entries.length; i += BATCH_CHUNK_SIZE) {
+      const chunk = entries.slice(i, i + BATCH_CHUNK_SIZE);
+      const chunkResult = await this.classifyChunk(topicTitle, chunk, hooks);
+      for (const [k, v] of chunkResult.entries()) {
+        combined.set(k, v);
+      }
+      if (chunkResult.topicChannelsByTitle instanceof Map) {
+        for (const [tKey, chs] of chunkResult.topicChannelsByTitle.entries()) {
+          const prev = mergedChannelsByTitle.get(tKey) || [];
+          mergedChannelsByTitle.set(tKey, Array.from(new Set([...prev, ...chs])).slice(0, 3));
+        }
+      }
+    }
+    combined.topicChannelsByTitle = mergedChannelsByTitle;
+    combined.topicChannels = mergedChannelsByTitle.get(normalizeTitleKey(topicTitle)) || [];
     return combined;
   }
 }
@@ -731,10 +1184,95 @@ class ClassifierService {
     };
   }
 
+  buildUserScopedAdapter({
+    apiKey,
+    provider = 'auto',
+    model = '',
+    apiUrl = '',
+    fallbackAdapter = this.mockAdapter
+  }) {
+    const resolvedProvider = detectProviderFromApiKey(apiKey, provider);
+    const cleanModel = String(model || '').trim();
+    const cleanUrl = String(apiUrl || '').trim();
+
+    if (resolvedProvider === 'jev') {
+      let targetUrl = config.classifier.jevApiUrl;
+      if (cleanUrl) {
+        if (!isSafeExternalAiUrl(cleanUrl)) {
+          const err = new Error(
+            'Geçersiz Jev API adresi. Yalnızca güvenli HTTPS uç noktası kullanılabilir.'
+          );
+          err.statusCode = 400;
+          throw err;
+        }
+        targetUrl = cleanUrl;
+      }
+      return {
+        provider: 'jev',
+        adapter: new JevClassifierAdapter({
+          apiKey,
+          apiUrl: targetUrl,
+          model: cleanModel || PROVIDER_CATALOG.jev.defaultModel,
+          fallbackAdapter
+        })
+      };
+    }
+
+    if (resolvedProvider === 'openai' || resolvedProvider === 'groq') {
+      const defModel = PROVIDER_CATALOG[resolvedProvider].defaultModel;
+      let targetUrl = undefined;
+      if (cleanUrl) {
+        if (!isSafeExternalAiUrl(cleanUrl)) {
+          const err = new Error('Geçersiz API adresi. Yalnızca güvenli HTTPS uç noktası kullanılabilir.');
+          err.statusCode = 400;
+          throw err;
+        }
+        targetUrl = cleanUrl;
+      }
+      return {
+        provider: resolvedProvider,
+        adapter: new OpenAICompatibleClassifierAdapter({
+          providerName: resolvedProvider,
+          apiKey,
+          model: cleanModel || defModel,
+          apiUrl: targetUrl,
+          fallbackAdapter
+        })
+      };
+    }
+
+    if (resolvedProvider === 'claude') {
+      return {
+        provider: 'claude',
+        adapter: new AnthropicClassifierAdapter({
+          apiKey,
+          model: cleanModel || PROVIDER_CATALOG.claude.defaultModel,
+          fallbackAdapter
+        })
+      };
+    }
+
+    const targetModel = cleanModel || this.configuredModel || PROVIDER_CATALOG.gemini.defaultModel;
+    return {
+      provider: 'gemini',
+      adapter: new GeminiClassifierAdapter({
+        apiKey,
+        model: targetModel,
+        fallbackAdapter
+      })
+    };
+  }
+
   async classifyEntries(
     topicTitle,
     entries,
-    { strictExternal = false, overrideApiKey = '', overrideModel = '' } = {}
+    {
+      strictExternal = false,
+      overrideApiKey = '',
+      overrideProvider = 'auto',
+      overrideModel = '',
+      overrideApiUrl = ''
+    } = {}
   ) {
     if (!Array.isArray(entries) || entries.length === 0) {
       return new Map();
@@ -745,17 +1283,19 @@ class ClassifierService {
     this.stats.batchCalls += 1;
     this.stats.entriesClassified += boundedEntries.length;
 
-    // BYOK (Bring Your Own Key): Kullanıcı kendi Gemini API anahtarını gönderdiyse
+    // BYOK (Bring Your Own Key): Kullanıcı kendi AI anahtarını gönderdiyse (Gemini, Jev AI, OpenAI, Claude, Groq)
     // sunucu kotasını veya global ayarları etkilemeden yalnızca bu istek için geçici adaptör kullanılır.
     const cleanOverrideKey = String(overrideApiKey || '').trim();
     if (cleanOverrideKey) {
-      const targetModel = String(overrideModel || this.configuredModel || 'gemini-3.5-flash-lite').trim();
-      const userScopedAdapter = new GeminiClassifierAdapter({
-        apiKey: cleanOverrideKey,
-        model: targetModel,
-        fallbackAdapter: this.mockAdapter
-      });
+      const resolvedProvider = detectProviderFromApiKey(cleanOverrideKey, overrideProvider);
       try {
+        const { adapter: userScopedAdapter } = this.buildUserScopedAdapter({
+          apiKey: cleanOverrideKey,
+          provider: resolvedProvider,
+          model: overrideModel,
+          apiUrl: overrideApiUrl,
+          fallbackAdapter: this.mockAdapter
+        });
         return await userScopedAdapter.classifyBatch(topicTitle, boundedEntries, {
           strict: strictExternal,
           onExternalHttpCall: () => {
@@ -771,11 +1311,11 @@ class ClassifierService {
           throw safeErr;
         }
 
-        const statusTag = err.httpStatus || err.code || 'hata';
-        const warningText = `Kendi Gemini API anahtarınız yanıt vermedi (${statusTag}); güvenli sunucu yedeği kullanıldı.`;
+        const statusTag = err.httpStatus || err.statusCode || err.code || 'hata';
+        const warningText = `Kendi ${getProviderLabel(resolvedProvider)} API anahtarınız yanıt vermedi (${statusTag}); güvenli sunucu yedeği kullanıldı.`;
         console.warn(`[mert-sozluk-byok] ${warningText}`);
 
-        // Ortak canlı veritabanına sahte 'mock' puanı yazmamak için önce sunucunun gerçek Gemini adaptörünü dene!
+        // Ortak canlı veritabanına sahte 'mock' puanı yazmamak için önce sunucunun gerçek adaptörünü dene!
         if (this.adapter.name !== 'mock') {
           try {
             const serverResult = await this.adapter.classifyBatch(topicTitle, boundedEntries, {
@@ -826,17 +1366,25 @@ class ClassifierService {
     }
   }
 
-  async testGeminiConnection({ apiKey, model, isUserScoped = false } = {}) {
+  async testUserApiConnection({
+    apiKey,
+    provider = 'auto',
+    model = '',
+    apiUrl = '',
+    isUserScoped = false
+  } = {}) {
     const keyToUse = String(apiKey || (!isUserScoped ? config.classifier.geminiApiKey : '') || '').trim();
     if (!keyToUse) {
-      const err = new Error('Test için geçerli bir GEMINI_API_KEY girilmelidir.');
+      const err = new Error('Test için geçerli bir API anahtarı girilmelidir.');
       err.statusCode = 400;
       throw err;
     }
 
-    const probeAdapter = new GeminiClassifierAdapter({
+    const { provider: resolvedProvider, adapter: probeAdapter } = this.buildUserScopedAdapter({
       apiKey: keyToUse,
-      model: String(model || this.configuredModel || 'gemini-3.5-flash-lite').trim(),
+      provider,
+      model,
+      apiUrl,
       fallbackAdapter: null
     });
 
@@ -861,11 +1409,24 @@ class ClassifierService {
 
     return {
       ok: true,
+      provider: resolvedProvider,
+      providerLabel: getProviderLabel(resolvedProvider),
+      nativeSystem1: Boolean(PROVIDER_CATALOG[resolvedProvider]?.nativeSystem1),
       modelUsed: probeAdapter.model,
-      thinkingConfig: buildSystem1ThinkingConfig(probeAdapter.model) || null,
+      thinkingConfig:
+        resolvedProvider === 'gemini' ? buildSystem1ThinkingConfig(probeAdapter.model) || null : null,
       latencyMs,
       sampleDecision
     };
+  }
+
+  async testGeminiConnection({ apiKey, model, isUserScoped = false } = {}) {
+    return this.testUserApiConnection({
+      apiKey,
+      provider: 'gemini',
+      model,
+      isUserScoped
+    });
   }
 }
 
@@ -875,6 +1436,11 @@ module.exports = {
   VALID_CATEGORIES,
   TOPIC_CHANNEL_SLUGS,
   BATCH_CHUNK_SIZE,
+  PROVIDER_CATALOG,
+  BYOK_PROVIDERS,
+  getProviderLabel,
+  detectProviderFromApiKey,
+  isSafeExternalAiUrl,
   buildSystem1ThinkingConfig,
   normalizeDecision,
   normalizeTopicChannels,
@@ -883,6 +1449,8 @@ module.exports = {
   MockClassifierAdapter,
   GeminiClassifierAdapter,
   JevClassifierAdapter,
+  OpenAICompatibleClassifierAdapter,
+  AnthropicClassifierAdapter,
   ClassifierService,
   classifierService
 };

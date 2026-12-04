@@ -4,7 +4,8 @@ const {
   classifierService,
   VALID_CATEGORIES,
   TOPIC_CHANNEL_SLUGS,
-  normalizeTitleKey
+  normalizeTitleKey,
+  detectProviderFromApiKey
 } = require('./classifier');
 const { parseChannelHtml, parseTopicHtml } = require('./htmlParser');
 const { isAllowedEksiUrl, parseTopicUrl } = require('../shared/selectors');
@@ -206,7 +207,10 @@ async function processIncomingEntriesWithRevisions({
   incomingEntries,
   defaultTopicTitle,
   classifier,
-  overrideApiKey = ''
+  overrideApiKey = '',
+  overrideProvider = 'auto',
+  overrideModel = '',
+  overrideApiUrl = ''
 }) {
   if (!incomingEntries || incomingEntries.length === 0) {
     return {
@@ -328,7 +332,10 @@ async function processIncomingEntriesWithRevisions({
   if (needsAiBatch.length > 0) {
     const fallbackTitle = defaultTopicTitle || needsAiBatch[0].topicTitle || 'Ekşi Başlığı';
     const decisionsMap = await classifier.classifyEntries(fallbackTitle, needsAiBatch, {
-      overrideApiKey
+      overrideApiKey,
+      overrideProvider,
+      overrideModel,
+      overrideApiUrl
     });
     if (decisionsMap && decisionsMap.byokFallbackError) {
       byokWarning = String(decisionsMap.byokFallbackError);
@@ -506,7 +513,10 @@ async function upsertTopicAndClassifyEntries({
   replaceChannels = false,
   enableAiChannelTagging = true,
   classifier = classifierService,
-  overrideApiKey = ''
+  overrideApiKey = '',
+  overrideProvider = 'auto',
+  overrideModel = '',
+  overrideApiUrl = ''
 }) {
   const pool = getPool();
   const resolved = resolveTopicChannels(channel, channels);
@@ -579,7 +589,10 @@ async function upsertTopicAndClassifyEntries({
     incomingEntries: uniqueIncoming,
     defaultTopicTitle: title,
     classifier,
-    overrideApiKey
+    overrideApiKey,
+    overrideProvider,
+    overrideModel,
+    overrideApiUrl
   });
 
   // Hibrit Öneri C: Aynı AI çağrısından gelen 27 konu kanalını 0 ekstra istekle birikimli kaydet
@@ -698,7 +711,13 @@ async function syncChannel(channelSlug, { baseUrl = config.eksiBaseUrl, classifi
  */
 async function ingestFromExtension(
   payload,
-  { classifier = classifierService, overrideApiKey = '' } = {}
+  {
+    classifier = classifierService,
+    overrideApiKey = '',
+    overrideProvider = 'auto',
+    overrideModel = '',
+    overrideApiUrl = ''
+  } = {}
 ) {
   if (!payload || typeof payload !== 'object') {
     const err = new Error('Geçersiz ingest gövdesi.');
@@ -756,7 +775,10 @@ async function ingestFromExtension(
     replaceChannels: false,
     enableAiChannelTagging: true,
     classifier,
-    overrideApiKey
+    overrideApiKey,
+    overrideProvider,
+    overrideModel,
+    overrideApiUrl
   })
     .then((result) => ({ ok: true, ...result }))
     .finally(() => {
@@ -773,7 +795,13 @@ async function ingestFromExtension(
  */
 async function ingestBatchFromExtension(
   payload,
-  { classifier = classifierService, overrideApiKey = '' } = {}
+  {
+    classifier = classifierService,
+    overrideApiKey = '',
+    overrideProvider = 'auto',
+    overrideModel = '',
+    overrideApiUrl = ''
+  } = {}
 ) {
   if (!payload || typeof payload !== 'object') {
     const err = new Error('Geçersiz ingest-batch gövdesi.');
@@ -878,7 +906,10 @@ async function ingestBatchFromExtension(
     incomingEntries: allIncoming,
     defaultTopicTitle: allIncoming[0]?.topicTitle || 'Ekşi Başlığı',
     classifier,
-    overrideApiKey
+    overrideApiKey,
+    overrideProvider,
+    overrideModel,
+    overrideApiUrl
   });
 
   const updatedTopics = [];
@@ -1706,7 +1737,13 @@ async function lookupTopics({ topicIds = [], urls = [] } = {}) {
  */
 async function reclassifyTopic(
   topicIdentifier,
-  { classifier = classifierService, overrideApiKey = '' } = {}
+  {
+    classifier = classifierService,
+    overrideApiKey = '',
+    overrideProvider = 'auto',
+    overrideModel = '',
+    overrideApiUrl = ''
+  } = {}
 ) {
   const pool = getPool();
   const numericId = Number(topicIdentifier);
@@ -1755,7 +1792,10 @@ async function reclassifyTopic(
 
     const decisionsMap = await classifier.classifyEntries(topicRow.title, entriesPayload, {
       strictExternal: true,
-      overrideApiKey
+      overrideApiKey,
+      overrideProvider,
+      overrideModel,
+      overrideApiUrl
     });
 
     for (const row of entriesPayload) {
@@ -1789,7 +1829,9 @@ async function reclassifyTopic(
     return {
       ok: true,
       reclassifiedCount: entriesPayload.length,
-      provider: overrideApiKey ? 'gemini' : classifier.getStatus().activeProvider,
+      provider: overrideApiKey
+        ? detectProviderFromApiKey(overrideApiKey, overrideProvider)
+        : classifier.getStatus().activeProvider,
       topic: updatedTopic
     };
   })().finally(() => {
@@ -1910,7 +1952,14 @@ async function getSampleEntries({ baseUrl = config.eksiBaseUrl, limit = 4 } = {}
  */
 async function lookupEntryByQuery(
   rawQuery,
-  { baseUrl = config.eksiBaseUrl, classifier = classifierService, overrideApiKey = '' } = {}
+  {
+    baseUrl = config.eksiBaseUrl,
+    classifier = classifierService,
+    overrideApiKey = '',
+    overrideProvider = 'auto',
+    overrideModel = '',
+    overrideApiUrl = ''
+  } = {}
 ) {
   const startedAt = Date.now();
   const entryId = parseEntryIdFromInput(rawQuery);
@@ -1998,7 +2047,10 @@ async function lookupEntryByQuery(
           entries: [targetEntry],
           channel: 'gundem',
           classifier,
-          overrideApiKey
+          overrideApiKey,
+          overrideProvider,
+          overrideModel,
+          overrideApiUrl
         });
 
         const [freshRows] = await pool.query(

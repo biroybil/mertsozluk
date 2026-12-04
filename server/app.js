@@ -3,7 +3,11 @@ const express = require('express');
 const cors = require('cors');
 const config = require('./config');
 const { getDbDialect } = require('./db/pool');
-const { classifierService } = require('./services/classifier');
+const {
+  classifierService,
+  PROVIDER_CATALOG,
+  BYOK_PROVIDERS
+} = require('./services/classifier');
 const { getRuntimeState, applyRuntimeSettings } = require('./services/runtimeSettings');
 const {
   syncChannel,
@@ -21,10 +25,30 @@ const {
   reclassifyTopic
 } = require('./services/topicService');
 
+function extractUserAiConfig(req) {
+  const rawKey = String(req.get('x-user-ai-key') || req.get('x-user-gemini-key') || '').trim();
+  const apiKey = /^[\x21-\x7E]{10,256}$/.test(rawKey) ? rawKey : '';
+
+  const rawProvider = String(req.get('x-user-ai-provider') || '').toLowerCase().trim();
+  const provider =
+    rawProvider === 'auto' || BYOK_PROVIDERS.has(rawProvider) ? rawProvider : 'auto';
+
+  const rawModel = String(req.get('x-user-ai-model') || '').trim();
+  const model = /^[\x21-\x7E]{1,120}$/.test(rawModel) ? rawModel : '';
+
+  const rawUrl = String(req.get('x-user-ai-url') || '').trim();
+  const apiUrl = /^https?:\/\/[\x21-\x7E]{4,240}$/i.test(rawUrl) ? rawUrl : '';
+
+  return {
+    overrideApiKey: apiKey,
+    overrideProvider: provider,
+    overrideModel: model,
+    overrideApiUrl: apiUrl
+  };
+}
+
 function extractUserGeminiKey(req) {
-  const raw = String(req.get('x-user-gemini-key') || '').trim();
-  if (!/^[\x21-\x7E]{10,256}$/.test(raw)) return '';
-  return raw;
+  return extractUserAiConfig(req).overrideApiKey;
 }
 
 function createIpRateLimiter({
@@ -127,7 +151,15 @@ function createApp({
   app.use(
     cors({
       origin: true,
-      allowedHeaders: ['Content-Type', 'X-User-Gemini-Key', 'X-Admin-Token']
+      allowedHeaders: [
+        'Content-Type',
+        'X-User-Gemini-Key',
+        'X-User-Ai-Key',
+        'X-User-Ai-Provider',
+        'X-User-Ai-Model',
+        'X-User-Ai-Url',
+        'X-Admin-Token'
+      ]
     })
   );
   app.use(express.json({ limit: '2mb' }));
@@ -150,6 +182,7 @@ function createApp({
       isProduction: Boolean(isProduction),
       dbDialect: getDbDialect(),
       supportsUserApiKey: true,
+      supportedProviders: Object.values(PROVIDER_CATALOG),
       preset: runtime.preset,
       eksiSource: runtime.eksiSource,
       eksiBaseUrl: resolveEksiBaseUrl(),
@@ -195,29 +228,47 @@ function createApp({
     }
   });
 
-  app.post('/api/runtime-config/test-gemini', lookupLimiter, async (req, res, next) => {
+  const handleUserAiTest = async (req, res, next) => {
     try {
-      const userHeaderKey = extractUserGeminiKey(req);
-      const bodyKey = typeof req.body?.geminiApiKey === 'string' ? req.body.geminiApiKey.trim() : '';
-      const explicitKey = userHeaderKey || bodyKey;
+      const userAi = extractUserAiConfig(req);
+      const bodyKey =
+        typeof req.body?.apiKey === 'string'
+          ? req.body.apiKey.trim()
+          : typeof req.body?.geminiApiKey === 'string'
+            ? req.body.geminiApiKey.trim()
+            : '';
+      const explicitKey = userAi.overrideApiKey || bodyKey;
 
       if (isProduction && !explicitKey && !isAdminAuthorized(req)) {
         return res.status(403).json({
           ok: false,
-          error: 'Canlı ortamda sunucu anahtarı doğrudan test edilemez; kendi Gemini API anahtarınızı girerek test edebilirsiniz.'
+          error:
+            'Canlı ortamda sunucu anahtarı doğrudan test edilemez; kendi AI API anahtarınızı girerek test edebilirsiniz.'
         });
       }
 
-      const result = await classifier.testGeminiConnection({
+      const provider =
+        (userAi.overrideProvider && userAi.overrideProvider !== 'auto'
+          ? userAi.overrideProvider
+          : String(req.body?.provider || userAi.overrideProvider || 'auto').trim()) || 'auto';
+      const model = userAi.overrideModel || req.body?.model || req.body?.geminiModel || '';
+      const apiUrl = userAi.overrideApiUrl || req.body?.apiUrl || '';
+
+      const result = await classifier.testUserApiConnection({
         apiKey: explicitKey,
-        model: req.body?.geminiModel,
+        provider,
+        model,
+        apiUrl,
         isUserScoped: Boolean(explicitKey)
       });
       res.json(result);
     } catch (err) {
       next(err);
     }
-  });
+  };
+
+  app.post('/api/runtime-config/test-gemini', lookupLimiter, handleUserAiTest);
+  app.post('/api/byok/test', lookupLimiter, handleUserAiTest);
 
   app.get('/api/channels', (_req, res) => {
     res.json({
@@ -278,12 +329,12 @@ function createApp({
     }
   });
 
-  // Pasif Chrome Eklentisi Tekil Başlık / Tekil Entry Besleme Ucu (BYOK destekli)
+  // Pasif Chrome Eklentisi Tekil Başlık / Tekil Entry Besleme Ucu (Çoklu Sağlayıcı BYOK destekli)
   app.post('/api/ingest', ingestLimiter, async (req, res, next) => {
     try {
       const result = await ingestFromExtension(req.body, {
         classifier,
-        overrideApiKey: extractUserGeminiKey(req)
+        ...extractUserAiConfig(req)
       });
       res.status(200).json(result);
     } catch (err) {
@@ -291,12 +342,12 @@ function createApp({
     }
   });
 
-  // Pasif Chrome Eklentisi Kanal Akışı Çoklu Başlık (.topic-item) Besleme Ucu (Tek Batch AI Çağrısı, BYOK destekli)
+  // Pasif Chrome Eklentisi Kanal Akışı Çoklu Başlık (.topic-item) Besleme Ucu (Tek Batch AI Çağrısı, Çoklu Sağlayıcı BYOK destekli)
   app.post('/api/ingest-batch', ingestLimiter, async (req, res, next) => {
     try {
       const result = await ingestBatchFromExtension(req.body, {
         classifier,
-        overrideApiKey: extractUserGeminiKey(req)
+        ...extractUserAiConfig(req)
       });
       res.status(200).json(result);
     } catch (err) {
@@ -389,7 +440,7 @@ function createApp({
       const result = await lookupEntryByQuery(req.query.q || '', {
         baseUrl: resolveEksiBaseUrl(),
         classifier,
-        overrideApiKey: extractUserGeminiKey(req)
+        ...extractUserAiConfig(req)
       });
       res.json(result);
     } catch (err) {
@@ -410,17 +461,17 @@ function createApp({
   // Seçili Başlığı Aktif Karar Motoruyla Yeniden Sınıflandırma (BYOK ile herkese, sunucu anahtarıyla rate-limitli)
   app.post('/api/topics/:id/reclassify', lookupLimiter, async (req, res, next) => {
     try {
-      const overrideApiKey = extractUserGeminiKey(req);
-      if (isProduction && !overrideApiKey && !isAdminAuthorized(req)) {
+      const userAi = extractUserAiConfig(req);
+      if (isProduction && !userAi.overrideApiKey && !isAdminAuthorized(req)) {
         return res.status(403).json({
           ok: false,
           error:
-            'Canlı ortamda toplu yeniden sınıflandırma için kendi Gemini API anahtarınızı ekleyin.'
+            'Canlı ortamda toplu yeniden sınıflandırma için kendi AI API anahtarınızı ekleyin.'
         });
       }
       const result = await reclassifyTopic(req.params.id, {
         classifier,
-        overrideApiKey
+        ...userAi
       });
       res.json(result);
     } catch (err) {

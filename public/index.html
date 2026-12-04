@@ -67,25 +67,33 @@
       </button>
       <span class="channel-bar-sep" aria-hidden="true"></span>
       <div id="channel-list" class="channel-list"></div>
-      <span class="channel-bar-sep" aria-hidden="true"></span>
-      <div id="special-feeds-list" class="special-feeds-list">
-        <button type="button" class="special-feed-btn" data-channel="debe" title="Dünün En Beğenilen Entry'leri">
-          debe
-        </button>
-        <button type="button" class="special-feed-btn" data-channel="basiboslar" title="Başıboşlar">
-          başıboşlar
-        </button>
+    </div>
+
+    <div class="channel-subbar" aria-label="Özel Akışlar ve Tüm Kanallar">
+      <div class="channel-subbar-inner">
+        <div id="active-extra-channel-indicator" class="subbar-left hidden"></div>
+        <div class="subbar-right">
+          <div id="special-feeds-list" class="special-feeds-list">
+            <button type="button" class="special-feed-btn" data-channel="debe" title="Dünün En Beğenilen Entry'leri">
+              debe
+            </button>
+            <button type="button" class="special-feed-btn" data-channel="basiboslar" title="Başıboşlar">
+              başıboşlar
+            </button>
+          </div>
+          <span class="channel-subbar-sep" aria-hidden="true"></span>
+          <button
+            id="all-channels-toggle-btn"
+            type="button"
+            class="all-channels-btn"
+            aria-expanded="false"
+            aria-controls="all-channels-popover"
+            title="Tüm 27 Ekşi Sözlük kanalını göster"
+          >
+            Tüm Kanallar ▾
+          </button>
+        </div>
       </div>
-      <button
-        id="all-channels-toggle-btn"
-        type="button"
-        class="all-channels-btn"
-        aria-expanded="false"
-        aria-controls="all-channels-popover"
-        title="Tüm 27 Ekşi Sözlük kanalını göster"
-      >
-        Tüm Kanallar ▾
-      </button>
     </div>
 
     <div id="all-channels-popover" class="all-channels-popover hidden" role="region" aria-label="Tüm Ekşi Sözlük Kanalları">
@@ -248,9 +256,9 @@
       <div class="modal-body">
         <!-- CANLI ÜRETİMDE BİLGİLENDİRME: KENDİ API ANAHTARI YALNIZCA CHROME EKLENTİSİNDEN EKLENİR -->
         <div id="ext-byok-info-box" class="ext-info-box hidden">
-          <strong>Kendi Gemini API Anahtarınızı Kullanmak İster misiniz?</strong>
+          <strong>Kendi AI API Anahtarınızı Kullanmak İster misiniz?</strong>
           <p class="field-hint" style="margin: 6px 0 0;">
-            Kişisel Google AI Studio (Gemini) anahtarınızı yalnızca tarayıcınızdaki <strong>Mert Sözlük Chrome Eklentisi</strong> penceresinden ekleyip test edebilirsiniz. Anahtarınız yalnızca tarayıcınızda saklanır; sunucuya veya veritabanına asla kaydedilmez.
+            Kişisel <strong>Google Gemini, Jev AI (System-1), OpenAI, Anthropic Claude</strong> veya <strong>Groq</strong> anahtarınızı yalnızca tarayıcınızdaki <strong>Mert Sözlük Chrome Eklentisi</strong> penceresinden ekleyip test edebilirsiniz. Anahtarınız yalnızca tarayıcınızda saklanır; sunucuya veya veritabanına asla kaydedilmez, aktif motor adı üst barda otomatik görünür.
           </p>
         </div>
 

@@ -9,10 +9,18 @@
   };
 
   const PROVIDER_LABELS = {
-    gemini: 'Gemini AI',
-    jev: 'Jev System-1',
+    gemini: 'Google Gemini',
+    jev: 'Jev AI (System-1)',
+    openai: 'OpenAI',
+    claude: 'Anthropic Claude',
+    groq: 'Groq',
     mock: 'Mock (Yerel)'
   };
+
+  function getProviderDisplayName(providerId) {
+    const clean = String(providerId || 'mock').toLowerCase().trim();
+    return PROVIDER_LABELS[clean] || clean.toUpperCase();
+  }
 
   const state = {
     activeView: 'feed', // 'feed' | 'search' | 'reader'
@@ -32,7 +40,8 @@
     },
     lastSearchFull: null,
     debeIncludeAll: false,
-    runtime: null
+    runtime: null,
+    extEngine: null
   };
 
   // Eski sürümden kalma web tarafı BYOK anahtarı varsa temizle (artık yalnızca Chrome eklentisinde tutulur)
@@ -73,6 +82,7 @@
     syncChannelBtn: document.getElementById('sync-channel-btn'),
     yogunChannelBtn: document.getElementById('yogun-channel-btn'),
     channelList: document.getElementById('channel-list'),
+    activeExtraChannelIndicator: document.getElementById('active-extra-channel-indicator'),
     specialFeedsList: document.getElementById('special-feeds-list'),
     allChannelsToggleBtn: document.getElementById('all-channels-toggle-btn'),
     allChannelsPopover: document.getElementById('all-channels-popover'),
@@ -288,13 +298,67 @@
   }
 
   // ==================== DURUM, MOD ANAHTARI VE KANALLAR ====================
+  function renderEngineBadge() {
+    const serverProv = state.runtime?.classifier?.activeProvider || 'mock';
+    const ext = state.extEngine;
+    if (ext && ext.hasByokKey && ext.provider) {
+      const extLabel = ext.providerLabel || getProviderDisplayName(ext.provider);
+      el.classifierBadge.setAttribute('data-provider', ext.provider);
+      el.classifierBadgeText.textContent = `Karar Motoru: ${extLabel} (Kendi API)`;
+      el.classifierBadge.title = `Eklentideki kişisel API anahtarınız aktif (${extLabel}${ext.model ? ` · ${ext.model}` : ''})`;
+      return;
+    }
+
+    const label = getProviderDisplayName(serverProv);
+    el.classifierBadge.setAttribute('data-provider', serverProv);
+    el.classifierBadgeText.textContent = `Karar Motoru: ${label}`;
+    el.classifierBadge.title = `Sunucu Karar Motoru: ${label}`;
+  }
+
+  function applyExtensionEnginePayload(payload) {
+    if (!payload || payload.type !== 'MERT_SOZLUK_EXT_ENGINE') return;
+    state.extEngine = {
+      extensionInstalled: Boolean(payload.extensionInstalled),
+      enabled: payload.enabled !== false,
+      hasByokKey: Boolean(payload.hasByokKey),
+      provider: String(payload.provider || '').toLowerCase().trim(),
+      providerLabel: String(payload.providerLabel || '').trim(),
+      model: String(payload.model || '').trim()
+    };
+    renderEngineBadge();
+  }
+
+  function initExtensionEngineBridge() {
+    try {
+      const raw = document.documentElement?.dataset?.mertSozlukExtEngine;
+      if (raw) {
+        applyExtensionEnginePayload(JSON.parse(raw));
+      }
+    } catch {
+      // ignore
+    }
+
+    window.addEventListener('message', (event) => {
+      if (event.source !== window) return;
+      if (event.data && event.data.type === 'MERT_SOZLUK_EXT_ENGINE') {
+        applyExtensionEnginePayload(event.data);
+      }
+    });
+
+    try {
+      if (window.location?.origin && window.location.origin !== 'null') {
+        window.postMessage({ type: 'MERT_SOZLUK_REQ_EXT_ENGINE' }, window.location.origin);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   function applyStatusToHeader(data) {
     state.eksiBaseUrl = data.eksiBaseUrl || state.eksiBaseUrl;
     const isProd = Boolean(data.isProduction);
     const activeProv = data.classifier?.activeProvider || 'mock';
-    const label = PROVIDER_LABELS[activeProv] || activeProv.toUpperCase();
-    el.classifierBadge.setAttribute('data-provider', activeProv);
-    el.classifierBadgeText.textContent = `Karar Motoru: ${label}`;
+    renderEngineBadge();
 
     if (el.classifierGearIcon) {
       el.classifierGearIcon.classList.toggle('hidden', isProd);
@@ -382,12 +446,22 @@
     if (el.allChannelsToggleBtn) {
       const activeExtra = (state.extraChannels || []).find((c) => c.slug === state.activeChannel);
       el.allChannelsToggleBtn.classList.toggle('active', Boolean(activeExtra));
+      const totalCount = allTopicChannels.length;
       if (activeExtra) {
         el.allChannelsToggleBtn.textContent = `#${activeExtra.name} ▾`;
       } else {
-        const totalCount = allTopicChannels.length;
         el.allChannelsToggleBtn.textContent =
           totalCount > 0 ? `Tüm Kanallar (${totalCount}) ▾` : 'Tüm Kanallar ▾';
+      }
+      if (el.activeExtraChannelIndicator) {
+        if (activeExtra) {
+          el.activeExtraChannelIndicator.innerHTML =
+            `<span>Seçili kanal:</span><span class="subbar-active-tag">#${escapeHtml(activeExtra.name)}</span>`;
+          el.activeExtraChannelIndicator.classList.remove('hidden');
+        } else {
+          el.activeExtraChannelIndicator.innerHTML = '';
+          el.activeExtraChannelIndicator.classList.add('hidden');
+        }
       }
     }
   }
@@ -531,6 +605,7 @@
           <span class="entry-author-name">@${escapeHtml(entry.author)}</span>
           <span>#${entry.entryId}</span>
           <span>${escapeHtml(entry.date)}</span>
+          ${entry.provider ? `<span class="entry-engine-tag">${escapeHtml(getProviderDisplayName(entry.provider))}</span>` : ''}
         </div>
         <button type="button" class="btn-entry-action" data-entry-url="${escapeHtml(entryUrl)}">
           Ekşi'de Entry'ye Git ↗
@@ -1085,6 +1160,7 @@
           <div class="entry-author-meta">
             <span class="entry-author-name">@${escapeHtml(entry.author)}</span>
             <span>${escapeHtml(entry.date)}</span>
+            ${entry.provider ? `<span class="entry-engine-tag">${escapeHtml(getProviderDisplayName(entry.provider))}</span>` : ''}
             <a href="${escapeHtml(entryUrl)}" class="entry-permalink">${escapeHtml(entryUrl)}</a>
           </div>
           <button type="button" class="btn-entry-action" data-entry-url="${escapeHtml(entryUrl)}">
@@ -1663,6 +1739,7 @@
 
   // Test ve hata ayıklama kancası
   const readyPromise = (async function init() {
+    initExtensionEngineBridge();
     await loadStatusAndChannels();
     await loadChannelTopics(state.activeChannel);
   })();
