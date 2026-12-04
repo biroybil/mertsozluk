@@ -7,7 +7,11 @@
 - **Canlı Ürün (Render.com):** https://mert-sozluk.onrender.com
 - **GitHub Deposu:** https://github.com/biroybil/mertsozluk
 - **Chrome/Edge Eklentisi (v1.5.0 — Tek Tık İndirme):** [mert-sozluk-eklenti.zip (GitHub Release)](https://github.com/biroybil/mertsozluk/releases/latest/download/mert-sozluk-eklenti.zip)
-- **Demo Videosu:** [Mert Sözlük Canlı Demo Kaydı (MP4 — GitHub Release)](https://github.com/biroybil/mertsozluk/releases/download/ve1.0.0/Ekran.Kaydi.2026-12-04.135116.mp4)
+- **Demo Videosu:** [Aşağıdaki Gömülü Demo Kaydı](#demo-videosu)
+
+## Demo Videosu
+
+https://github.com/user-attachments/assets/f5890351-0b2d-42ef-96fe-d0398da0b136
 
 ---
 
