@@ -414,7 +414,9 @@ function createApp({
         categories: req.query.categories || '',
         mode: req.query.mode || 'OR',
         minScore: req.query.minScore || 1,
-        includeFiltered
+        includeFiltered,
+        classifier,
+        ...extractUserAiConfig(req)
       });
       res.json(result);
     } catch (err) {

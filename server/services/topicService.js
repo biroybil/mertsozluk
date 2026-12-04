@@ -19,6 +19,118 @@ const {
 // Eşzamanlı aynı başlık isteklerinin çifte AI çağrısı üretmesini önleyen uçuş kilidi
 const inFlightTopicPromises = new Map();
 const lastSnapshotGuard = new Map();
+const mockUpgradeCooldownByTopic = new Map();
+const MOCK_UPGRADE_COOLDOWN_MS = 120 * 1000; // Hata/429 sonrası aynı başlığı 2 dk tekrar zorlama
+
+function hasRealAiAvailable(classifier, overrideApiKey = '') {
+  if (String(overrideApiKey || '').trim().length > 0) return true;
+  if (!classifier || typeof classifier.getStatus !== 'function') return false;
+  const st = classifier.getStatus();
+  return Boolean(st && st.activeProvider && st.activeProvider !== 'mock' && Number(st.cooldownRemainingMs || 0) === 0);
+}
+
+/**
+ * Yalnızca `classifier_provider = 'mock'` olan satırları (gerçek AI müsaitken)
+ * tek seferliğine gerçek karar motoruyla yükseltir.
+ * Zaten gerçek motorla (gemini/jev/openai/claude/groq) incelenmiş satırlara ASLA dokunmaz.
+ */
+async function upgradeMockRowsForTopic(
+  pool,
+  topic,
+  mockRows,
+  {
+    classifier = classifierService,
+    overrideApiKey = '',
+    overrideProvider = 'auto',
+    overrideModel = '',
+    overrideApiUrl = ''
+  } = {}
+) {
+  if (!topic || !Array.isArray(mockRows) || mockRows.length === 0) return 0;
+  if (!hasRealAiAvailable(classifier, overrideApiKey)) return 0;
+
+  const hasUserKey = String(overrideApiKey || '').trim().length > 0;
+  const cooldownKey = `topic:${topic.id}`;
+  if (!hasUserKey) {
+    const lastAttemptAt = mockUpgradeCooldownByTopic.get(cooldownKey) || 0;
+    if (Date.now() - lastAttemptAt < MOCK_UPGRADE_COOLDOWN_MS) {
+      return 0;
+    }
+  }
+
+  const lockKey = `upgrade-mock:${topic.id}`;
+  if (inFlightTopicPromises.has(lockKey)) {
+    return inFlightTopicPromises.get(lockKey);
+  }
+
+  const task = (async () => {
+    const maxBatch = Math.min(15, Number(config.safety?.maxEntriesPerClassifyCall) || 15);
+    const targetRows = mockRows.slice(0, maxBatch);
+    const payload = targetRows.map((r) => ({
+      entryId: Number(r.entry_id),
+      topicTitle: topic.title,
+      content: r.content
+    }));
+
+    try {
+      const decisionsMap = await classifier.classifyEntries(topic.title, payload, {
+        strictExternal: true,
+        overrideApiKey,
+        overrideProvider,
+        overrideModel,
+        overrideApiUrl
+      });
+
+      let upgradedCount = 0;
+      for (const item of payload) {
+        const dec = decisionsMap.get(item.entryId);
+        if (!dec || !dec.provider || dec.provider === 'mock') continue;
+        await pool.query(
+          `UPDATE entries
+           SET category = ?,
+               score = ?,
+               prob_bilgi = ?,
+               prob_mizah = ?,
+               prob_ironi = ?,
+               prob_yakinma = ?,
+               classifier_provider = ?
+           WHERE entry_id = ? AND classifier_provider = 'mock'`,
+          [
+            dec.category,
+            dec.score,
+            dec.probabilities.bilgi,
+            dec.probabilities.mizah,
+            dec.probabilities.ironi,
+            dec.probabilities.yakinma,
+            dec.provider,
+            item.entryId
+          ]
+        );
+        upgradedCount += 1;
+      }
+
+      if (upgradedCount > 0) {
+        await recalculateTopicRatios(pool, topic.id);
+      } else if (!hasUserKey) {
+        mockUpgradeCooldownByTopic.set(cooldownKey, Date.now());
+      }
+      return upgradedCount;
+    } catch (err) {
+      if (!hasUserKey) {
+        mockUpgradeCooldownByTopic.set(cooldownKey, Date.now());
+      }
+      console.warn(
+        `[mert-sozluk-upgrade] Başlık #${topic.id} mock yükseltmesi ertelendi: ${err.message}`
+      );
+      return 0;
+    }
+  })().finally(() => {
+    inFlightTopicPromises.delete(lockKey);
+  });
+
+  inFlightTopicPromises.set(lockKey, task);
+  return task;
+}
 
 const LIVE_FEED_SLUGS = new Set(['gundem', 'debe', 'basiboslar']);
 const TOPIC_CHANNEL_SET = new Set(TOPIC_CHANNEL_SLUGS);
@@ -239,7 +351,9 @@ async function processIncomingEntriesWithRevisions({
   const brandNewEntries = [];
   const minorEdits = [];
   const significantEdits = [];
+  const mockUpgrades = [];
   let cachedEntriesSkipped = 0;
+  const canUpgradeMock = hasRealAiAvailable(classifier, overrideApiKey);
 
   for (const item of incomingEntries) {
     const contentHash = computeContentHash(item.content);
@@ -253,7 +367,12 @@ async function processIncomingEntriesWithRevisions({
 
     const prevHash = existing.content_hash || computeContentHash(existing.content);
     if (prevHash === contentHash) {
-      cachedEntriesSkipped += 1;
+      // Yalnızca önceki analiz 'mock' yedeğine düştüyse ve şimdi gerçek AI müsaitse tek seferliğine yükselt
+      if (existing.classifier_provider === 'mock' && canUpgradeMock) {
+        mockUpgrades.push({ ...enriched, existing });
+      } else {
+        cachedEntriesSkipped += 1;
+      }
       continue;
     }
 
@@ -325,8 +444,17 @@ async function processIncomingEntriesWithRevisions({
     );
   }
 
-  // 2) Yeni entry'ler + Anlamlı değişen (>=%15 fark) entry'ler: TEK BİR toplu AI çağrısı!
-  const needsAiBatch = [...brandNewEntries, ...significantEdits];
+  // 2) Yeni entry'ler + Anlamlı değişen (>=%15 fark) + varsa 'mock' yükseltmeleri: TEK BİR toplu AI çağrısı!
+  const maxBatchLimit = Number(config.safety?.maxEntriesPerClassifyCall) || 30;
+  const remainingUpgradeSlots = Math.max(
+    0,
+    maxBatchLimit - brandNewEntries.length - significantEdits.length
+  );
+  const boundedMockUpgrades = mockUpgrades.slice(0, remainingUpgradeSlots);
+  cachedEntriesSkipped += mockUpgrades.length - boundedMockUpgrades.length;
+
+  const needsAiBatch = [...brandNewEntries, ...significantEdits, ...boundedMockUpgrades];
+  let mockEntriesUpgraded = 0;
   let byokWarning = '';
   let aiTopicChannelsByTitle = new Map();
   if (needsAiBatch.length > 0) {
@@ -442,6 +570,36 @@ async function processIncomingEntriesWithRevisions({
         ]
       );
     }
+
+    for (const upgrade of boundedMockUpgrades) {
+      const dec = decisionsMap.get(upgrade.entryId);
+      if (!dec || !dec.provider || dec.provider === 'mock') {
+        cachedEntriesSkipped += 1;
+        continue;
+      }
+      await pool.query(
+        `UPDATE entries
+         SET category = ?,
+             score = ?,
+             prob_bilgi = ?,
+             prob_mizah = ?,
+             prob_ironi = ?,
+             prob_yakinma = ?,
+             classifier_provider = ?
+         WHERE entry_id = ? AND classifier_provider = 'mock'`,
+        [
+          dec.category,
+          dec.score,
+          dec.probabilities.bilgi,
+          dec.probabilities.mizah,
+          dec.probabilities.ironi,
+          dec.probabilities.yakinma,
+          dec.provider,
+          upgrade.entryId
+        ]
+      );
+      mockEntriesUpgraded += 1;
+    }
   }
 
   return {
@@ -449,6 +607,7 @@ async function processIncomingEntriesWithRevisions({
     cachedEntriesSkipped,
     minorEditsUpdated: minorEdits.length,
     significantEditsReclassified: significantEdits.length,
+    mockEntriesUpgraded,
     aiTopicChannelsByTitle,
     ...(byokWarning ? { byokWarning } : {})
   };
@@ -1416,7 +1575,17 @@ async function listDebeEntries({ includeAll = false, baseUrl = config.eksiBaseUr
  */
 async function getTopicEntries(
   topicIdentifier,
-  { categories = '', mode = 'OR', minScore = 1, includeFiltered = false } = {}
+  {
+    categories = '',
+    mode = 'OR',
+    minScore = 1,
+    includeFiltered = false,
+    classifier = classifierService,
+    overrideApiKey = '',
+    overrideProvider = 'auto',
+    overrideModel = '',
+    overrideApiUrl = ''
+  } = {}
 ) {
   const pool = getPool();
   const numericId = Number(topicIdentifier);
@@ -1437,11 +1606,36 @@ async function getTopicEntries(
     throw err;
   }
 
-  const topic = formatTopicRow(topicRows[0]);
-  const [allEntryRows] = await pool.query(
+  let topic = formatTopicRow(topicRows[0]);
+  let [allEntryRows] = await pool.query(
     `SELECT * FROM entries WHERE topic_id = ? ORDER BY score DESC, entry_id ASC`,
     [topic.id]
   );
+
+  // Başlık açıldığında yalnızca önceden 'mock' yedeğine düşmüş entry'ler varsa tek seferliğine gerçek AI'ya yükselt
+  const mockRows = allEntryRows.filter((r) => r.classifier_provider === 'mock');
+  if (mockRows.length > 0) {
+    const upgraded = await upgradeMockRowsForTopic(pool, topic, mockRows, {
+      classifier,
+      overrideApiKey,
+      overrideProvider,
+      overrideModel,
+      overrideApiUrl
+    });
+    if (upgraded > 0) {
+      const [freshTopicRows] = await pool.query(`SELECT * FROM topics WHERE id = ? LIMIT 1`, [
+        topic.id
+      ]);
+      if (freshTopicRows[0]) {
+        topic = formatTopicRow(freshTopicRows[0]);
+      }
+      const [freshEntryRows] = await pool.query(
+        `SELECT * FROM entries WHERE topic_id = ? ORDER BY score DESC, entry_id ASC`,
+        [topic.id]
+      );
+      allEntryRows = freshEntryRows;
+    }
+  }
 
   const selectedCats = String(categories || '')
     .split(',')
@@ -1986,7 +2180,41 @@ async function lookupEntryByQuery(
   );
 
   if (cachedRows[0]) {
-    const row = cachedRows[0];
+    let row = cachedRows[0];
+
+    // Tekil entry sorgusunda da yalnızca 'mock' ise tek seferliğine gerçek AI'ya yükselt
+    if (row.classifier_provider === 'mock') {
+      const upgraded = await upgradeMockRowsForTopic(
+        pool,
+        { id: row.topic_id, title: row._topic_title },
+        [row],
+        {
+          classifier,
+          overrideApiKey,
+          overrideProvider,
+          overrideModel,
+          overrideApiUrl
+        }
+      );
+      if (upgraded > 0) {
+        const [refetched] = await pool.query(
+          `SELECT e.*, t.eksi_topic_id AS _eksi_topic_id, t.slug AS _topic_slug,
+                  t.title AS _topic_title, t.channel AS _topic_channel,
+                  t.source_url AS _topic_source_url, t.entry_count AS _topic_entry_count,
+                  t.info_ratio AS _topic_info_ratio, t.humor_ratio AS _topic_humor_ratio,
+                  t.irony_ratio AS _topic_irony_ratio, t.complaint_ratio AS _topic_complaint_ratio
+           FROM entries e
+           JOIN topics t ON t.id = e.topic_id
+           WHERE e.entry_id = ?
+           LIMIT 1`,
+          [entryId]
+        );
+        if (refetched[0]) {
+          row = refetched[0];
+        }
+      }
+    }
+
     const [revRows] = await pool.query(
       `SELECT * FROM entry_revisions WHERE entry_id = ? ORDER BY revision_no DESC, id DESC`,
       [entryId]
