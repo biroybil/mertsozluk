@@ -68,6 +68,11 @@
   // DOM Referansları
   const el = {
     brandHome: document.getElementById('brand-home'),
+    installExtBtn: document.getElementById('install-ext-btn'),
+    installExtModal: document.getElementById('install-ext-modal'),
+    closeInstallExtBtn: document.getElementById('close-install-ext-btn'),
+    closeInstallExtFootBtn: document.getElementById('close-install-ext-foot-btn'),
+    copyChromeExtUrlBtn: document.getElementById('copy-chrome-ext-url-btn'),
     searchWrapper: document.getElementById('search-wrapper'),
     searchForm: document.getElementById('search-form'),
     searchInput: document.getElementById('search-input'),
@@ -314,6 +319,33 @@
     el.classifierBadge.title = `Sunucu Karar Motoru: ${label}`;
   }
 
+  let installExtCheckTimer = null;
+
+  function updateInstallExtButtonVisibility(allowReveal = false) {
+    if (!el.installExtBtn) return;
+    if (state.extEngine?.extensionInstalled) {
+      if (installExtCheckTimer) {
+        clearTimeout(installExtCheckTimer);
+        installExtCheckTimer = null;
+      }
+      el.installExtBtn.classList.add('hidden');
+      return;
+    }
+    if (allowReveal) {
+      el.installExtBtn.classList.remove('hidden');
+    }
+  }
+
+  function openInstallExtModal() {
+    if (!el.installExtModal) return;
+    el.installExtModal.classList.remove('hidden');
+  }
+
+  function closeInstallExtModal() {
+    if (!el.installExtModal) return;
+    el.installExtModal.classList.add('hidden');
+  }
+
   function applyExtensionEnginePayload(payload) {
     if (!payload || payload.type !== 'MERT_SOZLUK_EXT_ENGINE') return;
     state.extEngine = {
@@ -325,6 +357,7 @@
       model: String(payload.model || '').trim()
     };
     renderEngineBadge();
+    updateInstallExtButtonVisibility(false);
   }
 
   function initExtensionEngineBridge() {
@@ -350,6 +383,13 @@
       }
     } catch {
       // ignore
+    }
+
+    // Eklenti 350ms içinde sinyal göndermezse kurulu değil demektir -> "Eklentiyi Kur" kutusunu göster
+    if (!state.extEngine?.extensionInstalled) {
+      installExtCheckTimer = setTimeout(() => {
+        updateInstallExtButtonVisibility(true);
+      }, 350);
     }
   }
 
@@ -1280,6 +1320,39 @@
     hideDropdown();
     selectChannel('gundem');
   });
+
+  if (el.installExtBtn) {
+    el.installExtBtn.addEventListener('click', openInstallExtModal);
+  }
+  if (el.closeInstallExtBtn) {
+    el.closeInstallExtBtn.addEventListener('click', closeInstallExtModal);
+  }
+  if (el.closeInstallExtFootBtn) {
+    el.closeInstallExtFootBtn.addEventListener('click', closeInstallExtModal);
+  }
+  if (el.installExtModal) {
+    el.installExtModal.addEventListener('click', (ev) => {
+      if (ev.target === el.installExtModal) {
+        closeInstallExtModal();
+      }
+    });
+  }
+  if (el.copyChromeExtUrlBtn) {
+    el.copyChromeExtUrlBtn.addEventListener('click', async () => {
+      const prev = el.copyChromeExtUrlBtn.textContent;
+      try {
+        if (navigator.clipboard?.writeText) {
+          await navigator.clipboard.writeText('chrome://extensions');
+        }
+        el.copyChromeExtUrlBtn.textContent = 'Kopyalandı ✓';
+        setTimeout(() => {
+          el.copyChromeExtUrlBtn.textContent = prev;
+        }, 1800);
+      } catch {
+        el.copyChromeExtUrlBtn.textContent = 'chrome://extensions';
+      }
+    });
+  }
 
   el.syncChannelBtn.addEventListener('click', async () => {
     const isCoreMockChannel = state.channels.some((c) => c.slug === state.activeChannel);

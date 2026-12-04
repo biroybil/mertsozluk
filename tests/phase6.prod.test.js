@@ -761,6 +761,9 @@ describe('FAZ 6 — Mert Sözlük Üretim Güvenliği, Supabase (PG) Adaptörü,
     assert.equal(mainRow.querySelector('#special-feeds-list'), null, 'DEBE/Başıboşlar üst satırda değil açılır kutuda olmalı');
     assert.ok(popoverFooter.querySelector('[data-channel="debe"]'), 'DEBE Tüm Kanallar kutusu en alt sağda olmalı');
     assert.ok(popoverFooter.querySelector('[data-channel="basiboslar"]'), 'Başıboşlar Tüm Kanallar kutusu en alt sağda olmalı');
+    assert.ok(domHtml.window.document.querySelector('.topbar-inner #install-ext-btn'), 'Eklentiyi Kur kutusu logo ile arama arasında yer almalı');
+    const ghVisualLink = domHtml.window.document.querySelector('#install-ext-visual-link');
+    assert.ok(ghVisualLink && ghVisualLink.getAttribute('href').includes('github.com/biroybil/mertsozluk/releases/latest'));
     domHtml.window.close();
 
     // 6) web-bridge.js güvenlik doğrulaması: anahtarı sayfaya sızdırmadan yalnızca motor adını aktarmalı

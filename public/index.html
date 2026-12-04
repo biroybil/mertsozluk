@@ -18,6 +18,16 @@
         </span>
       </button>
 
+      <button
+        id="install-ext-btn"
+        type="button"
+        class="install-ext-btn hidden"
+        title="Mert Sözlük Chrome eklentisi tarayıcınızda kurulu değil — kurmak için tıklayın"
+      >
+        <span class="install-ext-icon" aria-hidden="true">🧩</span>
+        <span>Eklentiyi Kur</span>
+      </button>
+
       <div class="search-wrapper" id="search-wrapper">
         <form id="search-form" class="search-form" autocomplete="off" role="search">
           <input
@@ -321,6 +331,87 @@
         <button id="rt-save-btn" type="button" class="btn btn-eksi">
           Sunucu Ayarlarını Uygula
         </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: CHROME EKLENTİSİ KURULUM REHBERİ (YALNIZCA EKLENTİ KURULU DEĞİLSE ÜST BARDAN AÇILIR) -->
+  <div id="install-ext-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="install-ext-modal-title">
+    <div class="modal-card install-modal-card">
+      <div class="modal-head">
+        <div>
+          <h3 id="install-ext-modal-title">Chrome Eklentisini Kur (30 Saniye)</h3>
+          <p class="modal-sub">
+            Ekşi Sözlük'te gezinirken sol sütunda canlı bilgi rozetleri görün ve ortak havuzu besleyin.
+          </p>
+        </div>
+        <button id="close-install-ext-btn" type="button" class="modal-close-btn" aria-label="Kapat">✕</button>
+      </div>
+
+      <div class="modal-body">
+        <div class="install-step">
+          <div class="install-step-head">
+            <span class="install-step-num">1</span>
+            <strong>GitHub Releases sayfasından eklentiyi indirin ve ZIP'i bir klasöre çıkarın</strong>
+          </div>
+
+          <a
+            id="install-ext-visual-link"
+            class="gh-preview-card"
+            href="https://github.com/biroybil/mertsozluk/releases/latest"
+            target="_blank"
+            rel="noopener noreferrer"
+            title="GitHub Releases sayfasını yeni sekmede aç"
+          >
+            <div class="gh-preview-top">
+              <span class="gh-preview-repo">github.com / biroybil / <strong>mertsozluk</strong> · Releases</span>
+              <span class="gh-preview-latest">Latest</span>
+            </div>
+            <div class="gh-preview-assets-title">▾ Assets</div>
+            <div class="gh-preview-row gh-preview-target">
+              <span class="gh-preview-file">📦 <strong>mert-sozluk-eklenti.zip</strong></span>
+              <span class="gh-preview-cta">Buraya tıkla &amp; indir ↗</span>
+            </div>
+            <div class="gh-preview-row gh-preview-muted">
+              <span>Source code (zip)</span>
+              <span>Gerekli değil</span>
+            </div>
+          </a>
+        </div>
+
+        <div class="install-step">
+          <div class="install-step-head">
+            <span class="install-step-num">2</span>
+            <strong>Chrome eklentiler sayfasını açıp Geliştirici Modu'nu etkinleştirin</strong>
+          </div>
+          <div class="chrome-preview-card">
+            <div class="chrome-preview-bar">
+              <code class="chrome-addr-pill">chrome://extensions</code>
+              <button id="copy-chrome-ext-url-btn" type="button" class="copy-chrome-btn">Adresi Kopyala</button>
+            </div>
+            <div class="chrome-preview-ui">
+              <span class="chrome-mock-btn">⬆ Paketlenmemiş öğe yükle</span>
+              <span class="chrome-mock-toggle">Geliştirici modu <span class="chrome-mock-switch"></span></span>
+            </div>
+          </div>
+          <p class="field-hint" style="margin: 6px 0 0;">
+            Adres çubuğuna <code>chrome://extensions</code> yazın, sağ üstten <strong>Geliştirici modu</strong>nu açın, sol üstten <strong>Paketlenmemiş öğe yükle</strong> deyip ZIP'ten çıkardığınız klasörü seçin. Bu sayfayı yenilediğinizde kurulum butonu otomatik kaybolur.
+          </p>
+        </div>
+      </div>
+
+      <div class="modal-foot">
+        <button id="close-install-ext-foot-btn" type="button" class="btn btn-secondary">Kapat</button>
+        <a
+          id="install-ext-github-btn"
+          class="btn btn-eksi"
+          href="https://github.com/biroybil/mertsozluk/releases/latest"
+          target="_blank"
+          rel="noopener noreferrer"
+          style="text-decoration:none;display:inline-flex;align-items:center;gap:6px;"
+        >
+          GitHub'dan İndir (Releases) ↗
+        </a>
       </div>
     </div>
   </div>
