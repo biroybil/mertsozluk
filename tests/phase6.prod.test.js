@@ -748,14 +748,16 @@ describe('FAZ 6 — Mert Sözlük Üretim Güvenliği, Supabase (PG) Adaptörü,
       await new Promise((r) => mockJevServer.close(r));
     }
 
-    // 5) Tek satırlı kanal barı + Tüm Kanallar kutusu en alt sağda DEBE/Başıboşlar doğrulaması
+    // 5) Ortalanmış kanal barı + sayfanın en sağında Tüm Kanallar + kutu alt sağda DEBE/Başıboşlar doğrulaması
     const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
     const domHtml = new JSDOM(indexHtml);
+    const channelNav = domHtml.window.document.querySelector('#channel-nav');
     const mainRow = domHtml.window.document.querySelector('.channel-bar-inner');
     const popoverFooter = domHtml.window.document.querySelector('#all-channels-popover .all-channels-popover-footer');
-    assert.ok(mainRow.querySelector('#yogun-channel-btn'), '#yoğun ana kanal satırında olmalı');
-    assert.ok(mainRow.querySelector('#channel-list'), 'Hızlı kanallar ana kanal satırında olmalı');
-    assert.ok(mainRow.querySelector('#all-channels-toggle-btn'), 'Tüm Kanallar butonu ana kanal satırında olmalı');
+    assert.ok(mainRow.querySelector('#yogun-channel-btn'), '#yoğun ortalanmış kanal satırında olmalı');
+    assert.ok(mainRow.querySelector('#channel-list'), 'Hızlı kanallar ortalanmış kanal satırında olmalı');
+    assert.equal(mainRow.querySelector('#all-channels-toggle-btn'), null, 'Tüm Kanallar ortalanmış satırdan ayrı olarak sayfanın en sağında olmalı');
+    assert.ok(channelNav.querySelector(':scope > #all-channels-toggle-btn'), 'Tüm Kanallar #channel-nav sağ kenarında olmalı');
     assert.equal(mainRow.querySelector('#special-feeds-list'), null, 'DEBE/Başıboşlar üst satırda değil açılır kutuda olmalı');
     assert.ok(popoverFooter.querySelector('[data-channel="debe"]'), 'DEBE Tüm Kanallar kutusu en alt sağda olmalı');
     assert.ok(popoverFooter.querySelector('[data-channel="basiboslar"]'), 'Başıboşlar Tüm Kanallar kutusu en alt sağda olmalı');
