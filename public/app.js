@@ -396,8 +396,8 @@
     state.runtime = data;
     applyStatusToHeader(data);
 
-    // Gerçek Ekşi / canlı üretimde tüm yüksek yoğunluklu başlıkları tek ekranda gösteren #yoğun varsayılan açılır
-    state.activeChannel = isMockSourceActive() ? 'gundem' : 'yogun';
+    // Sayfa ilk açıldığında her zaman #gündem varsayılan olarak seçili gelir
+    state.activeChannel = 'gundem';
     renderChannels();
   }
 
@@ -1278,7 +1278,7 @@
   el.brandHome.addEventListener('click', () => {
     el.searchInput.value = '';
     hideDropdown();
-    selectChannel(isMockSourceActive() ? 'gundem' : 'yogun');
+    selectChannel('gundem');
   });
 
   el.syncChannelBtn.addEventListener('click', async () => {
