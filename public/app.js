@@ -119,6 +119,7 @@
     readerTopicTitle: document.getElementById('reader-topic-title'),
     readerTopicMeta: document.getElementById('reader-topic-meta'),
     categoryChips: document.getElementById('category-chips'),
+    connectorFilterGroup: document.getElementById('connector-filter-group'),
     modeOrBtn: document.getElementById('mode-or-btn'),
     modeAndBtn: document.getElementById('mode-and-btn'),
     minScoreSlider: document.getElementById('min-score-slider'),
@@ -1094,6 +1095,22 @@
       }
     });
 
+    const connectorEnabled = selected.size >= 2;
+    if (el.connectorFilterGroup) {
+      el.connectorFilterGroup.classList.toggle('is-inactive', !connectorEnabled);
+      el.connectorFilterGroup.title = connectorEnabled
+        ? 'Birden fazla kategori seçildiğinde birleştirme kuralını belirler'
+        : '2 veya daha fazla kategori seçtiğinizde aktif olur';
+    }
+    el.modeOrBtn.disabled = !connectorEnabled;
+    el.modeAndBtn.disabled = !connectorEnabled;
+    el.modeOrBtn.title = connectorEnabled
+      ? 'Seçilen kategorilerden herhangi biri baskın olan yorumları gösterir'
+      : '2 veya daha fazla kategori seçtiğinizde aktif olur';
+    el.modeAndBtn.title = connectorEnabled
+      ? 'Seçilen tüm tonları aynı yorum içinde barındıran melez yorumları gösterir (her biri en az %15)'
+      : '2 veya daha fazla kategori seçtiğinizde aktif olur';
+
     el.modeOrBtn.classList.toggle('active', state.readerFilters.mode === 'OR');
     el.modeAndBtn.classList.toggle('active', state.readerFilters.mode === 'AND');
     el.minScoreSlider.value = String(state.readerFilters.minScore);
@@ -1138,15 +1155,37 @@
     `;
 
     el.openTopicEksiBtn.dataset.eksiUrl = data.topic.eksiUrl;
-    el.readerStatsBar.textContent = `${data.totalCount} yorumdan ${data.matchedCount} tanesi aktif filtrelere uyuyor.`;
+    const isAndActive = state.readerFilters.categories.size >= 2 && state.readerFilters.mode === 'AND';
+    el.readerStatsBar.textContent = isAndActive
+      ? `${data.totalCount} yorumdan ${data.matchedCount} tanesi aktif filtrelere uyuyor · VE modu (her seçili ton ≥ %15).`
+      : `${data.totalCount} yorumdan ${data.matchedCount} tanesi aktif filtrelere uyuyor.`;
 
     el.readerEntriesList.innerHTML = '';
     if (data.entries.length === 0) {
-      el.readerEntriesList.innerHTML = `
-        <div class="empty-state">
-          Seçili filtrelere uyan yorum bulunamadı. Filtreyi gevşetebilir veya "Elenenleri soluk göster" seçeneğini açabilirsiniz.
-        </div>
-      `;
+      if (isAndActive) {
+        el.readerEntriesList.innerHTML = `
+          <div class="empty-state">
+            <div><strong>VE</strong> bağlacı, seçtiğiniz tüm tonları aynı yorum içinde (her biri en az %15) birlikte arar. Bu başlıkta bu melez tonda yorum bulunamadı.</div>
+            <div class="empty-state-action">
+              <button type="button" id="empty-switch-or-btn" class="btn btn-outline btn-sm">VEYA moduna geç</button>
+            </div>
+          </div>
+        `;
+        const switchBtn = document.getElementById('empty-switch-or-btn');
+        if (switchBtn) {
+          switchBtn.addEventListener('click', () => {
+            state.readerFilters.mode = 'OR';
+            syncFilterControlsUI();
+            refreshReaderEntries();
+          });
+        }
+      } else {
+        el.readerEntriesList.innerHTML = `
+          <div class="empty-state">
+            Seçili filtrelere uyan yorum bulunamadı. Filtreyi gevşetebilir veya "Elenenleri soluk göster" seçeneğini açabilirsiniz.
+          </div>
+        `;
+      }
       return;
     }
 
@@ -1395,12 +1434,14 @@
   });
 
   el.modeOrBtn.addEventListener('click', () => {
+    if (state.readerFilters.categories.size < 2) return;
     state.readerFilters.mode = 'OR';
     syncFilterControlsUI();
     refreshReaderEntries();
   });
 
   el.modeAndBtn.addEventListener('click', () => {
+    if (state.readerFilters.categories.size < 2) return;
     state.readerFilters.mode = 'AND';
     syncFilterControlsUI();
     refreshReaderEntries();

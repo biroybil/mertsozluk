@@ -851,6 +851,24 @@ body {
   color: #fff;
 }
 
+.filter-group.is-inactive {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.filter-group.is-inactive .mode-btn:disabled {
+  cursor: not-allowed;
+}
+
+.filter-group.is-inactive .mode-btn.active {
+  background: var(--text-muted);
+  color: #fff;
+}
+
+.empty-state-action {
+  margin-top: 10px;
+}
+
 .slider-group input[type="range"] {
   width: 120px;
   accent-color: var(--brand);
