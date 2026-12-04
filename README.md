@@ -1,13 +1,13 @@
 # Mert Sözlük — Ekşi Sözlük için Jev / System-1 İnce Karar Katmanı
 
-> *Dersteki konu dağılımı tablosunda yer alan **"Ali Sözlük" (Ekşi Sözlük Kürasyonu)** projesinin canlı ürünüdür.*
+> *Dersteki konu dağılımı tablosunda yer alan **"Mert Sözlük" (Ekşi Sözlük Kürasyonu)** projesinin canlı ürünüdür.*
 
 **Mert Sözlük**, Ekşi Sözlük'e yeni entry eklenmeden; mevcut Ekşi Sözlük başlık ve entry'lerini **serbest metin üretmeyen, sabit 4 adaylı bir System-1 karar katmanından** geçirerek yalnızca bilgi ve geliştirici yoğunluğu yüksek içerikleri sunan niyet odaklı bir kürasyon web uygulaması ve pasif Chrome/Edge eklentisidir.
 
 - **Canlı Ürün (Render.com):** https://mert-sozluk.onrender.com
 - **GitHub Deposu:** https://github.com/biroybil/mertsozluk
 - **Chrome/Edge Eklentisi (v1.5.0 — Tek Tık İndirme):** [mert-sozluk-eklenti.zip (GitHub Release)](https://github.com/biroybil/mertsozluk/releases/latest/download/mert-sozluk-eklenti.zip)
-- **Demo Videosu:** [Aşağıdaki Gömülü Demo Kaydı](#demo-videosu)
+- **Demo Videosu:**
 
 ## Demo Videosu
 
